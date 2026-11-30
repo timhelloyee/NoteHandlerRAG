@@ -25,6 +25,10 @@ without user correction, against NotebookLM** (see `handoff/實驗架構.md` and
 | `r0/run_prompt_add.py` / `r0/rules/` | Reads the pages with one rule added to (or replacing a rule of) the app's image prompt | yes |
 | `r0/run_reread.py` | Where Gemini and Qwen read differently: crop the spot, read the crop again, program majority vote | yes |
 | `r0/run_third.py` | Reads the same crops with other readers (PaddleOCR-VL, HunyuanOCR) and replays the vote with each as third voter | yes |
+| `synth/make_pairs.py` | Synthetic test word pairs: homophone one-character variants from the MOE dictionary, classed by Sinica and Ngram counts | yes |
+| `synth/make_pages.py` | Corpus sentences for each form, rendered in two handwriting fonts; writes the gold | yes |
+| `synth/run_synth.py` | Gemini and Qwen reads, flag-crop-reread-vote, third voters, and the pre-registered scoring | yes |
+| `synth/_ext/` / `synth/data/` | Downloaded dictionary and fonts; corpus sentences, pages, readings, report | no (third-party files, corpus text) |
 | `r0/*.jpg` / `r0/results/<run>/` | Scans of the handwritten pages; per run: transcripts, answers, `meta.json` (model, prompts, commit), `score.md` | no |
 | `g0/transcripts/` | 66 pages of hand-corrected transcripts of the author's real notes — the gold standard for character error rate (G0/G1) | no (note content) |
 | `g0/baseline_gemini_whole_page.json` | The same pages as Gemini read them whole-page, before any correction — the starting point of the G1 ablation | no (note content) |

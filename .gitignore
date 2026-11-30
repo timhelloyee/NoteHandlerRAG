@@ -55,3 +55,4 @@ eval/r0/results/
 
 # Synthetic test: downloaded dictionary data and fonts (third-party files, re-downloadable)
 eval/synth/_ext/
+eval/synth/data/
