@@ -52,3 +52,6 @@ eval/r0/results/
 
 # UI editor undo snapshot, not source
 *.html.bak
+
+# Synthetic test: downloaded dictionary data and fonts (third-party files, re-downloadable)
+eval/synth/_ext/
