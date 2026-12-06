@@ -56,3 +56,12 @@ eval/r0/results/
 # Synthetic test: downloaded dictionary data and fonts (third-party files, re-downloadable)
 eval/synth/_ext/
 eval/synth/data/
+# R1 renders contain note text (and _compare holds the real R0 scan): never commit
+eval/r1/_*
+eval/r1/*.jpg
+eval/r1/*.png
+eval/r1/筆記稿.md
+eval/r1/題組與標準答案.md
+eval/r1/關鍵事實.md
+eval/r1/results/
+eval/r1/NotebookLM_提問單.md
