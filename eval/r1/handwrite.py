@@ -1,18 +1,20 @@
 """Handwriting-like rendering: each character is a fresh blend of two handwriting fonts.
 
-    C:/Users/user/anaconda3/envs/ragtraining/python.exe eval/r1/handwrite.py   # writes the sample page
+    C:/Users/user/anaconda3/envs/ragtraining/python.exe eval/r1/handwrite.py r1 [page ...]   # R1_p01..p24.jpg
 
 Per character: both fonts are rasterised, turned into signed distance fields, mixed with a
 random weight t (the "font blend") after aligning their strokes, then scaled,
 rotated and dropped on a wobbling baseline. So the same character never comes out twice the
 same, as with a real hand. Everything comes from one seeded Random: a page is reproducible.
 """
+import itertools
 import random
+import re
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates, zoom
+from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates, maximum_filter, zoom
 
 HERE = Path(__file__).resolve().parent
 FONTS = HERE.parent / "synth" / "_ext" / "fonts"
@@ -224,6 +226,10 @@ def register(f, m, blurs=(6, 3)):
     return uy, ux
 
 
+_TEMPLATES = {}
+KAI_ONLY = "0"   # Xiaolai slashes its zero (reads as Ø); Taiwanese hands do not
+
+
 class Hand:
     def __init__(self, rng: random.Random, size=SIZE, blend=(0.0, 1.0)):
         self.rng, self.size, self.blend = rng, size, blend
@@ -236,7 +242,7 @@ class Hand:
         self.fb2 = ImageFont.truetype(str(FONT_B), 2 * REF)
         self.slant = rng.uniform(-0.12, -0.04)      # one slant per page, like one writer
         self.pen = rng.uniform(1.6, 2.2)            # ballpoint radius in px (R0 strokes ~4 px)
-        self.cache = {}
+        self.cache = _TEMPLATES.setdefault(size, {})   # templates use no rng: safe to share
 
     def glyph(self, ch, t=None):
         """Alpha mask (0..1) of one freshly written character.
@@ -250,12 +256,18 @@ class Hand:
             self.cache[ch] = ([a * k for a in strokes(self.fa2, ch, int(REF * 1.6), REF)],
                               [a * k for a in strokes(self.fb2, ch, int(REF * 1.6), REF)],
                               register(ia, ib))
+            sa, sb, u = self.cache[ch]
+            la, lb = (sum(np.hypot(*np.diff(a, axis=0).T).sum() for a in f) for f in (sa, sb))
+            if min(la, lb) < 0.25 * max(la, lb):
+                # one outline traced to specks (Kai's hairline ／): write the other font's
+                good = sa if la > lb else sb
+                self.cache[ch] = (good, good, (np.zeros_like(u[0]), np.zeros_like(u[1])))
         sa, sb, (uy, ux) = self.cache[ch]
         rng = self.rng
         t = rng.uniform(*self.blend) if t is None else t
         # the blend: take the stroke set of the nearer font and slide it the rest of the way
         # along the A->B correspondence (b(x + u) ~ a(x)); strokes are moved, never redrawn
-        src, k = (sa, t) if t < 0.5 else (sb, t - 1)
+        src, k = (sa, t) if t < 0.5 and ch not in KAI_ONLY else (sb, t - 1)
         s, sq = rng.uniform(0.9, 1.08), rng.uniform(0.94, 1.06)    # size, and wider/narrower
         r = np.radians(rng.uniform(-3, 3))
         c, si = np.cos(r), np.sin(r)
@@ -301,12 +313,18 @@ class Hand:
         """Write text from (x, line-centre y), wrapping back to x; returns the (x, y) after it."""
         rng, n = self.rng, self.box
         drift, x_start = 0.0, x
-        for ch in text:
+        x_line, tilt = x, rng.gauss(0, 0.012)               # each line on its own slight slope
+        # a run of Latin letters, digits and their signs ("420", "ppm", "6.5°C") is one word: never split
+        runs = {m.start(): m.end() - m.start() for m in re.finditer(r"[A-Za-z0-9.%°/+\-]+", text)}
+        inside = {i for s, L in runs.items() for i in range(s + 1, s + L)}
+        for i, ch in enumerate(text):
+            need = self.size * 0.55 * runs[i] if i in runs else self.size
             # 避頭點: closing punctuation never starts a line; it hangs at the end instead
-            if x + self.size > right and ch not in "，。、；：）」』！？…":
+            if i not in inside and x + need > right and ch not in "，。、；：）」』！？…":
                 x, y = x_start + rng.uniform(-8, 8), y + step
-            if ch == " ":
-                x += self.size * 0.45
+                x_line, tilt = x, rng.gauss(0, 0.012)
+            if ch in " 　":
+                x += self.size * (0.45 if ch == " " else 0.9)
                 continue
             drift = 0.85 * drift + rng.gauss(0, 1.6)            # baseline wanders, not jumps
             m = self.glyph(ch) * rng.uniform(*pressure)
@@ -315,7 +333,7 @@ class Hand:
                 continue
             # proportional: the ink starts where the pen is, as in handwriting ("（" no longer
             # floats at the right of a full-width box); vertical position stays the font's
-            x0, y0 = int(x - cols[0]), int(y - n / 2 + drift)
+            x0, y0 = int(x - cols[0]), int(y - n / 2 + drift + tilt * (x - x_line))
             ys, xs = slice(max(y0, 0), min(y0 + n, H)), slice(max(x0, 0), min(x0 + n, W))
             sub = m[ys.start - y0: ys.stop - y0, xs.start - x0: xs.stop - x0]
             page[ys, xs] = np.maximum(page[ys, xs], sub)
@@ -331,30 +349,233 @@ def paper(ink: np.ndarray) -> Image.Image:
     return Image.fromarray(out.astype(np.uint8))
 
 
+def parse_diagram(spec: str):
+    """【圖】 block in the R0 format -> (nodes, edges). Nodes are the 「」 names before the first
+    arrow line, edges are lines like '- A → B，箭頭寫「label」'."""
+    head = spec.split("\n- ")[0]
+    nodes = re.findall(r"「([^」]+)」", head)
+    edges = [(a.strip(), b.strip(), lab) for a, b, lab in
+             re.findall(r"^- *([^→\n]+?) *→ *([^，,\n]+?)[，,] *箭頭寫「([^」]*)」", spec, re.M)]
+    for a, b, _ in edges:
+        for v in (a, b):
+            if v not in nodes:
+                nodes.append(v)
+    return nodes, edges
+
+
+def _cross(p, q, r, s):
+    d = lambda a, b, c: np.sign((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+    return d(p, q, r) * d(p, q, s) < 0 and d(r, s, p) * d(r, s, q) < 0
+
+
+def layout(nodes, edges, area, rng, size):
+    """Nodes on a loose ring inside area=(x0, y0, x1, y1), in the order with the fewest
+    crossing arrows (ties: shortest arrows), as one would arrange a cycle by hand. A hub
+    (linked to every other node, e.g. 大氣 in the carbon cycle) goes in the middle instead."""
+    nb = {k: {b if a == k else a for a, b, _ in edges if k in (a, b)} for k in nodes}
+    hub = [k for k in nodes if len(nodes) >= 5 and len(nb[k]) == len(nodes) - 1][:1]
+    on_ring = [k for k in nodes if k not in hub]
+    # area is the whole box for the figure: inset by the loops' half sizes so every loop fits
+    half = {k: np.array([len(k) * size * 0.5 + 65, size * 1.1 + 15]) for k in nodes}
+    lo, hi = np.array(area[:2], float), np.array(area[2:], float)
+    inset = np.max([half[k] for k in on_ring], axis=0)
+    x0, y0 = lo + inset
+    x1, y1 = hi - inset
+    c, r = np.array([(x0 + x1) / 2, (y0 + y1) / 2]), np.array([(x1 - x0) / 2, (y1 - y0) / 2])
+    n = len(on_ring)
+    # with a hub in the middle, turn the ring half a step so no node sits level with the hub's
+    # wide loop
+    start = -np.pi / 2 + (np.pi / n if hub else 0)
+    u = [np.array([np.cos(a), np.sin(a)]) for a in start + 2 * np.pi * np.arange(n) / n]
+    # around a hub, out to the corners of the box: on the ellipse they would crowd the hub
+    ring = [c + r * (v / np.abs(v).max() if hub else v) for v in u]
+    best = None
+    for perm in itertools.permutations(range(1, n)):     # node 0 fixed at the top
+        pos = dict(zip(on_ring, [ring[0]] + [ring[k] for k in perm]), **{h: c for h in hub})
+        seg = [(pos[a], pos[b]) for a, b, _ in edges]
+        x = sum(_cross(*seg[i], *seg[k]) for i in range(len(seg)) for k in range(i + 1, len(seg))
+                if not {id(v) for v in seg[i]} & {id(v) for v in seg[k]})
+        cost = (x, sum(np.hypot(*(p - q)) for p, q in seg))
+        if best is None or cost < best[0]:
+            best = (cost, pos)
+    jit = lambda: np.array([rng.uniform(-0.18, 0.18) * r[0], rng.uniform(-0.18, 0.18) * r[1]])
+    def gap(pos):              # the narrowest clearance between two loops' boxes
+        return min(np.max(np.abs(pos[a] - pos[b]) - half[a] - half[b])
+                   for a, b in itertools.combinations(pos, 2))
+    # loose, but never two loops jammed together: of a few draws keep the most spread out
+    draws = [{k: np.clip(v + jit(), lo + half[k], hi - half[k]) for k, v in best[1].items()}
+             for _ in range(12)]
+    return max(draws, key=gap), c
+
+
+def stamp(hand, text):
+    """Write text once on scratch paper and return the inked patch (cropped to the ink), so it
+    can be placed by its real size rather than an estimate."""
+    tmp = np.zeros((hand.box * 2, W))
+    hand.write(tmp, 20, hand.box, text, 0, right=W)
+    ys, xs = np.nonzero(tmp > 0.05)
+    return tmp[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+
+
+def box_dist(curve, x, y, w, h):
+    """Shortest distance from a polyline's points to a box."""
+    dx = np.maximum(np.maximum(x - curve[:, 0], curve[:, 0] - (x + w)), 0)
+    dy = np.maximum(np.maximum(y - curve[:, 1], curve[:, 1] - (y + h)), 0)
+    return np.hypot(dx, dy).min()
+
+
+def paste(ink, patch, x, y):
+    """Put a patch with its top-left at (x, y), clipped to the page."""
+    h, w = patch.shape
+    x, y = int(round(x)), int(round(y))
+    ys, xs = slice(max(y, 0), min(y + h, H)), slice(max(x, 0), min(x + w, W))
+    np.maximum(ink[ys, xs], patch[ys.start - y:ys.stop - y, xs.start - x:xs.stop - x], out=ink[ys, xs])
+
+
+def draw_diagram(ink, hand, small, spec, area):
+    """Hand-drawn diagram: a loose ellipse round each node, a bowed arrow with an open V head
+    for each edge, its label written beside the arrow. Every line is one smooth pen stroke:
+    the same no-wobble rule as the characters."""
+    rng, pen = hand.rng, hand.pen
+    nodes, edges = parse_diagram(spec)
+    pos, centre = layout(nodes, edges, area, rng, hand.size)
+    S = 2                                                  # lines drawn at 2x, then box-filtered
+    im = Image.new("L", (W * S, H * S), 0)
+    dr = ImageDraw.Draw(im)
+    w = int((2 * pen + 1) * S)
+
+    def line(pts):
+        pts = [(x * S, y * S) for x, y in pts]
+        dr.line(pts, fill=255, width=w, joint="curve")
+        for x, y in (pts[0], pts[-1]):
+            dr.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=255)
+
+    shape = {}
+    for name, (cx, cy) in pos.items():
+        p = stamp(hand, name)
+        rx = p.shape[1] / 2 + rng.uniform(40, 65)
+        ry = hand.size * rng.uniform(0.8, 1.1)
+        # a long loop tilts less, or its ends cut through the first and last characters
+        rot, a0 = rng.uniform(-1, 1) * min(0.3, 0.35 * ry / rx), rng.uniform(0, 2 * np.pi)
+        over = rng.uniform(-0.12, 0.5)                     # runs past the start, or stops just short
+        ph, k = rng.uniform(0, 2 * np.pi), rng.uniform(0.04, 0.11)
+        ph3, k3 = rng.uniform(0, 2 * np.pi), rng.uniform(0, 0.04)
+        th = np.linspace(a0, a0 + 2 * np.pi + over, 120)
+        # smooth low harmonics only (a lopsided loop, never a wobbly one); spirals out a little
+        rr = 1 + k * np.cos(2 * th + ph) + k3 * np.cos(3 * th + ph3) + rng.uniform(0.02, 0.08) * (th - a0) / (2 * np.pi)
+        ex, ey = rx * rr * np.cos(th), ry * rr * np.sin(th)
+        line(list(zip(cx + ex * np.cos(rot) - ey * np.sin(rot), cy + ex * np.sin(rot) + ey * np.cos(rot))))
+        shape[name] = (np.array([cx, cy]), rx * 1.04, ry * 1.04)
+        paste(ink, p, cx - p.shape[1] / 2 + rng.uniform(-10, 10), cy - p.shape[0] / 2 + rng.uniform(-9, 9))
+
+    def rim(name, toward, gap):
+        c, rx, ry = shape[name]
+        d = toward - c
+        return c + d / np.hypot(d[0] / rx, d[1] / ry) + gap * d / np.hypot(*d)
+
+    labels = []
+    for a, b, lab in edges:
+        pa, pb = shape[a][0], shape[b][0]
+        mid, v = (pa + pb) / 2, pb - pa
+        nrm = np.array([-v[1], v[0]]) / np.hypot(*v)
+        off = np.hypot(*(mid - centre))
+        if any(e[:2] == (b, a) for e in edges):
+            # there and back: v is reversed for the other arrow, so nrm is too and the two bow
+            # to opposite sides; flipping both outward would lay one on top of the other
+            bow = rng.uniform(0.12, 0.22)
+        else:
+            if nrm @ (mid - centre) < 0:
+                nrm = -nrm                                 # bow away from the middle of the figure
+            bow = rng.uniform(0.07, 0.26) if off > 0.3 * np.hypot(*v) else rng.uniform(0.0, 0.09)
+        ctrl = mid + nrm * bow * np.hypot(*v) + v * rng.uniform(-0.15, 0.15)   # bend off-centre
+        p0, p2 = rim(a, ctrl, rng.uniform(-3, 18)), rim(b, ctrl, rng.uniform(3, 20))
+        t = np.linspace(0, 1, 60)[:, None]
+        curve = (1 - t) ** 2 * p0 + 2 * t * (1 - t) * ctrl + t ** 2 * p2
+        line(curve)
+        tip, back = curve[-1], curve[-1] - curve[-6]
+        back = -back / np.hypot(*back)
+        R = lambda g: np.array([[np.cos(g), -np.sin(g)], [np.sin(g), np.cos(g)]])
+        wing = lambda s: tip + rng.uniform(18, 34) * R(s * np.radians(rng.uniform(18, 38))) @ back
+        line([wing(1), tip, wing(-1)])                     # open V, one stroke, wings unequal
+        labels.append((lab, curve, nrm))
+    np.maximum(ink, np.asarray(im.resize((W, H), Image.BOX), float) / 255, out=ink)
+    # labels last, each where it covers the least ink: beside its arrow, outside first
+    curves = [c for _, c, _ in labels]
+    for lab, curve, nrm in labels:
+        flat = stamp(small, lab)
+        near = maximum_filter(ink > 0.3, size=13)          # keep about 6 px clear of every line
+        best = None
+        # beside the arrow (either side), or straight left/right/above/below it: a long label on
+        # a short slanted arrow often only fits where the arrow's normal does not point
+        dirs = [(nrm, 0), (-nrm, 30)] + [(np.array(v, float), 45) for v in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+        for along in (False, True):                 # flat, or turned along the arrow as R0 did
+            for (n, pen), d in itertools.product(dirs[:2] if along else dirs, (12, 30, 55, 85, 120)):
+                for at in range(10, 51, 4):
+                    if along:
+                        tx, ty = curve[at + 1] - curve[at - 1]
+                        ang = np.degrees(np.arctan2(-ty, tx))
+                        ang = ang - 180 if ang > 90 else ang + 180 if ang < -90 else ang
+                        p = np.asarray(Image.fromarray((flat * 255).astype(np.uint8)).rotate(
+                            ang, expand=True, resample=Image.BICUBIC), float) / 255
+                        ext = flat.shape[0] / 2
+                    else:
+                        p = flat
+                        ext = abs(n[0]) * p.shape[1] / 2 + abs(n[1]) * p.shape[0] / 2
+                    h, w = p.shape
+                    c = curve[at] + n * (d + ext)
+                    x, y = int(c[0] - w / 2), int(c[1] - h / 2)
+                    if x < 40 or y < 40 or x + w > W - 40 or y + h > H - 40:
+                        continue
+                    cover = (ink[y:y + h, x:x + w] * (p > 0.05)).sum()                         + ink[max(y - 8, 0):y + h + 8, max(x - 8, 0):x + w + 8].sum() * 0.2
+                    # the label must read as its own arrow's: its ink clearly nearer to that
+                    # arrow than to any other, or the gold (edge -> label) is not on the page
+                    pts = np.argwhere(p > 0.3)[::7][:, ::-1] + (x, y)
+                    # mean over the label's ink of the distance to the arrow: a long label with
+                    # one end touching its arrow can still sit mostly beside another one
+                    dist = lambda cv: np.sqrt(((cv[::2, None, :] - pts[None]) ** 2).sum(-1)).min(0).mean()
+                    own = dist(curve)
+                    other = min((dist(o) for o in curves if o is not curve), default=1e9)
+                    ok = own < 0.6 * other
+                    hits = (near[y:y + h, x:x + w] & (p > 0.3)).sum()   # writing over or onto a line
+                    cost = (not ok) * 1e6 + (hits > 0) * 1e5 + cover + pen + d * 0.5 + along * 40
+                    if best is None or cost < best[0]:
+                        best = (cost, x, y, p, ok)
+        if best[0] >= 1e5:
+            print(f"warning: label 「{lab}」 crosses a line or is not clearly its own arrow's")
+        paste(ink, best[3], best[1], best[2])
+
+
+R0_P2_DIAGRAM = """畫 4 個方框：「岩漿」「火成岩」「沉積岩」「變質岩」，另外畫一個小方框「沉積物」。
+- 岩漿 → 火成岩，箭頭寫「冷卻凝固」
+- 火成岩 → 沉積物，箭頭寫「風化、侵蝕、搬運、堆積」
+- 沉積物 → 沉積岩，箭頭寫「壓密、膠結」
+- 沉積岩 → 變質岩，箭頭寫「高溫高壓」
+- 火成岩 → 變質岩，箭頭寫「高溫高壓」
+- 變質岩 → 岩漿，箭頭寫「熔融」
+- 變質岩 → 沉積物，箭頭寫「風化、侵蝕、搬運、堆積」"""
+
+
 def demo():
+    """R0 page 2 (already seen content) as a test of text and diagram; no R1 content."""
     rng = random.Random(20261206)
     hand = Hand(rng)
     body = Hand(rng, BODY)
-    body.slant, body.pen = hand.slant, hand.pen          # one writer on the page
+    small = Hand(rng, 48)
+    for h in (body, small):
+        h.slant, h.pen = hand.slant, hand.pen             # one writer on the page
     ink = np.zeros((H, W))
-    # blend strip: the same character at t = 0, .25, .5, .75, 1, then three free draws
-    for row, ch in enumerate("岩冷積"):
-        for k, t in enumerate([0, .25, .5, .75, 1, None, None, None]):
-            m = hand.glyph(ch, t)
-            n = hand.box
-            y0, x0 = 60 + row * 120, 60 + k * 150
-            ink[y0:y0 + n, x0:x0 + n] = np.maximum(ink[y0:y0 + n, x0:x0 + n], m)
     lines = [(0, "三大類岩石："), (1, "火成岩：岩漿冷卻而成。"),
              (2, "－噴出岩（在地表快速冷卻，顆粒細）：玄武岩"),
              (2, "－侵入岩（在地下緩慢冷卻，顆粒粗）：花岡岩"),
              (1, "沉積岩：砂岩、頁岩、石灰岩；常有層理，可能含化石。"),
              (1, "變質岩：頁岩→板岩；石灰岩→大理岩。")]
-    y = 520
+    y = 90
     for level, text in lines:
         h = hand if level < 2 and text.startswith(("三", "火")) else body
         step = GRID * 2
         _, y = h.write(ink, 150 + level * 110 + rng.uniform(-10, 10), y, text, step)
         y += step + int(rng.uniform(-8, 8))
+    draw_diagram(ink, body, small, R0_P2_DIAGRAM, (110, 900, 1270, 1720))
     out = HERE / "_demo_p2.jpg"
     paper(ink).save(out, quality=90)
     print(out)
@@ -414,6 +635,77 @@ def blend_demo(size=84):
     print(out)
 
 
+# --- R1 pages ------------------------------------------------------------------------
+SEED = 20261206
+_w = random.Random(SEED)
+SLANT, PEN = _w.uniform(-0.12, -0.04), _w.uniform(1.6, 2.2)   # one writer for all 24 pages
+
+
+def parse_notes(path):
+    """筆記稿.md -> {page: (title, [(kind, indent, text)])}, kind head / body / fig (the spec)."""
+    pages = {}
+    text = path.read_text(encoding="utf-8")
+    for m in re.finditer(r"^## 第 (\d+) 頁　(.+?)\n(.*?)(?=^## 第 |\Z)", text, re.S | re.M):
+        items, fig = [], None
+        for ln in m.group(3).splitlines():
+            if ln.strip() == "【圖】":
+                fig = []
+            elif ln.strip() == "【/圖】":
+                items.append(("fig", 0, "\n".join(fig)))
+                fig = None
+            elif fig is not None:
+                fig.append(ln)
+            elif ln.startswith("### "):
+                items.append(("head", 0, ln[4:].strip()))
+            elif ln.strip():
+                items.append(("body", (len(ln) - len(ln.lstrip(" "))) // 2, ln.strip()))
+        pages[int(m.group(1))] = (f"第 {m.group(1)} 頁　{m.group(2).strip()}", items)
+    return pages
+
+
+def render_page(n, title, items, seed=SEED):
+    """One page: title, headings and body in order, the diagram (if any) under the text.
+    Line spacing is the widest of a few that fits the page, decided by writing it out."""
+    for step in (110, 96, 83, 72):
+        rng = random.Random(seed + n)
+        big, body, small = Hand(rng), Hand(rng, BODY), Hand(rng, 48)
+        for h in (big, body, small):
+            h.slant, h.pen = SLANT, PEN
+        ink = np.zeros((H, W))
+        _, y = big.write(ink, 120 + rng.uniform(-10, 10), 100, title, step)
+        y += step + 10
+        fig = None
+        for kind, level, text in items:
+            if kind == "fig":
+                fig = text
+                continue
+            _, y = (big if kind == "head" else body).write(ink, 150 + level * 90 + rng.uniform(-8, 8), y, text, step)
+            y += step + rng.uniform(-6, 6)
+        last = y - step + 40                               # bottom of the last written line
+        if last < H - 70 and (fig is None or H - 80 - last >= 640):
+            break
+    else:
+        raise ValueError(f"page {n} does not fit")
+    if fig:
+        draw_diagram(ink, body, small, fig, (130, last + 40, W - 130, H - 80))
+    return paper(ink), step
+
+
+def render_r1(pages=None):
+    notes = parse_notes(HERE / "筆記稿.md")
+    for n in pages or sorted(notes):
+        img, step = render_page(n, *notes[n])
+        out = HERE / f"R1_p{n:02d}.jpg"
+        img.save(out, quality=90)
+        print(out.name, "line step", step)
+
+
 if __name__ == "__main__":
     import sys
-    blend_demo() if sys.argv[1:] == ["blend"] else demo()
+    sys.stdout.reconfigure(encoding="utf-8")
+    if sys.argv[1:2] == ["blend"]:
+        blend_demo()
+    elif sys.argv[1:2] == ["r1"]:
+        render_r1([int(a) for a in sys.argv[2:]])
+    else:
+        demo()
