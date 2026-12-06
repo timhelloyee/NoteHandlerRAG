@@ -1,0 +1,6 @@
+# R1 凍結雜湊（SHA-256）
+# 2026-12-07 凍結：筆記稿、題組、關鍵事實。之後不改；改了雜湊就對不上。
+# 驗證：sha256sum eval/r1/筆記稿.md eval/r1/題組與標準答案.md eval/r1/關鍵事實.md
+59eca1d42afd0050b4ce3d6f86de4097eda2ed1a1679838c4e1ff1b875332b3e *eval/r1/筆記稿.md
+1966d42e746e0ad82a45abb7c5e1b1d6791a536947a87056cd70c5585497a136 *eval/r1/題組與標準答案.md
+fd2fc97099cb2565afd41d64c931edd6667551a6b29e6230c76e5d031cea1206 *eval/r1/關鍵事實.md
