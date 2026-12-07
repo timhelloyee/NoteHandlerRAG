@@ -8,6 +8,7 @@ rotated and dropped on a wobbling baseline. So the same character never comes ou
 same, as with a real hand. Everything comes from one seeded Random: a page is reproducible.
 """
 import itertools
+import json
 import random
 import re
 from pathlib import Path
@@ -252,11 +253,66 @@ def register(f, m, blurs=(6, 3)):
 
 _TEMPLATES = {}
 KAI_ONLY = "0"  # Xiaolai slashes its zero (reads as Ø)
+MESSY = 1.0     # 0 = the font's strokes exactly, 1 = R1, 2 = every variation twice as large
+
+
+def wob(x, c=0.0, cap=False):
+    """A random variation x around c, scaled by MESSY. Untouched at 1 so R1 renders bit for bit.
+    cap: grows no further than R1's (MESSY 1) level. A stroke turned or set off on its own,
+    unlike its neighbours, is what no hand does: parallel strokes stay parallel however fast
+    one writes. Messier writing is the whole character's size, slant and place, and the length
+    and curve of each stroke."""
+    m = min(MESSY, 1) if cap else MESSY
+    return x if m == 1 else c + m * (x - c)
+
+
+_ATT = {}
+
+
+def attachments(strokes, tol):
+    """Where a stroke starts or ends on another one: (i, end, j, k, t) = stroke i's end lies on
+    stroke j, t of the way along its segment k."""
+    out = []
+    for i, a in enumerate(strokes):
+        for e in (0, -1) if len(a) > 1 else ():
+            best = None
+            for j, b in enumerate(strokes):
+                if j == i or len(b) < 2:
+                    continue
+                d = b[1:] - b[:-1]
+                t = np.clip(((a[e] - b[:-1]) * d).sum(1) / np.maximum((d * d).sum(1), 1e-9), 0, 1)
+                dist = np.hypot(*(b[:-1] + t[:, None] * d - a[e]).T)
+                q = int(dist.argmin())
+                if dist[q] < tol and (best is None or dist[q] < best[0]):
+                    best = (dist[q], j, q, t[q])
+            if best:
+                out.append((i, e) + best[1:])
+    return out
+
+
+def snap(ys, att):
+    """Put each attached end back on its stroke after both were moved: a writer starts the next
+    stroke where the last one is, so joints never open or overshoot. The shift fades to nothing
+    along the stroke, so the line stays smooth and its other end stays put."""
+    ys = list(ys)
+    # a few rounds: a stroke can be snapped onto one that is itself snapped later (m's first
+    # arch onto the second, the second onto the middle leg)
+    for _ in range(4):
+        for i, e, j, q, t in att:
+            a, b = ys[i], ys[j]
+            d = (1 - t) * b[q] + t * b[q + 1] - a[e]
+            s = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(a, axis=0).T))])
+            s = s / max(s[-1], 1e-9)
+            ys[i] = a + np.outer(1 - s if e == 0 else s, d)
+    return ys
 
 
 class Hand:
     def __init__(self, rng: random.Random, size=SIZE, blend=(0.0, 1.0)):
         self.rng, self.size, self.blend = rng, size, blend
+        # key set: every character draws from its own stream (key, index), and line breaks from
+        # another, so changing MESSY or the size never reshuffles what the next character gets
+        self.key, self.n, self.lines = None, 0, None
         self.box = int(size * 1.6)
         self.fa = ImageFont.truetype(str(FONT_A), size)
         self.fb = ImageFont.truetype(str(FONT_B), size)
@@ -294,15 +350,25 @@ class Hand:
         # Latin is Xiaolai's alone: Kai's is a serif type face, and any share of it prints, not writes
         latin = ch.isascii() and ch.isalnum()
         src, k = (sb, t - 1) if ch in KAI_ONLY or (t >= 0.5 and not latin) else (sa, 0 if latin else t)
-        s, sq = rng.uniform(0.9, 1.08), rng.uniform(0.94, 1.06)    # size, and wider/narrower
-        r = np.radians(rng.uniform(-3, 3))
+        font_a = src is sa
+        if self.key and ch in "gjpqy":
+            # Xiaolai's descenders barely clear the line, and p reads as D: a hand drops them twice as far
+            T = int(REF * 1.6)
+            base = (T + int(0.38 * 2 * REF)) / 2 * n / T          # the baseline sdf() writes on
+            src = [np.column_stack([np.where(a[:, 0] > base, 2 * a[:, 0] - base, a[:, 0]), a[:, 1]])
+                   for a in src]
+        s, sq = wob(rng.uniform(0.9, 1.08), 0.99), wob(rng.uniform(0.94, 1.06), 1)   # size, wider/narrower
+        r = np.radians(wob(rng.uniform(-3, 3)))
         c, si = np.cos(r), np.sin(r)
         S, w = 4, (2 * self.pen + 1) * 4
         im = Image.new("L", (n * S, n * S), 0)
         dr = ImageDraw.Draw(im)
-        for a in src:
-            yx = a + k * np.column_stack([map_coordinates(f, a.T, order=1, mode="nearest") for f in (uy, ux)])
-            yx = self.stroke(yx)
+        ys = [self.stroke(a + k * np.column_stack([map_coordinates(f, a.T, order=1, mode="nearest")
+                                                   for f in (uy, ux)])) for a in src]
+        if self.key:              # R1 (no key) keeps its loose joints, bit for bit
+            att = _ATT.setdefault((n, ch, font_a), attachments(src, 0.04 * self.size))
+            ys = snap(ys, att)
+        for yx in ys:
             y, x = (yx - n / 2).T
             x, y = s * sq * (c * x - si * y), s * (si * x + c * y)
             x = x - self.slant * y                            # the page's one slant
@@ -320,39 +386,46 @@ class Hand:
         length and curvature), not in wobble along the line."""
         rng, z = self.rng, self.size
         if len(a) < 2:
-            return a + [rng.gauss(0, 0.01 * z), rng.gauss(0, 0.01 * z)]
+            return a + [wob(rng.gauss(0, 0.01 * z), cap=True), wob(rng.gauss(0, 0.01 * z), cap=True)]
         c = a.mean(0)
-        r = np.radians(rng.gauss(0, 2.5))
-        k = rng.uniform(0.93, 1.07)
+        r = np.radians(wob(rng.gauss(0, 2.5), cap=True))
+        k = wob(rng.uniform(0.93, 1.07), 1)
         R = k * np.array([[np.cos(r), -np.sin(r)], [np.sin(r), np.cos(r)]])
-        b = (a - c) @ R.T + c + [rng.gauss(0, 0.012 * z), rng.gauss(0, 0.012 * z)]
+        b = (a - c) @ R.T + c + [wob(rng.gauss(0, 0.012 * z), cap=True), wob(rng.gauss(0, 0.012 * z), cap=True)]
         seg = np.hypot(*np.diff(b, axis=0).T)
         L = seg.sum()
-        if L > 0.15 * z and not np.allclose(a[0], a[-1]):        # bow: none on closed loops
+        bowed = L > 0.15 * z and not np.allclose(a[0], a[-1])     # bow: none on closed loops
+        if bowed or self.key:              # with streams always drawn: L moves with MESSY
+            g = rng.gauss(0, 0.02 * L)
+        if bowed:
             s = np.concatenate([[0], np.cumsum(seg)]) / L
             v = b[-1] - b[0]
             nrm = np.array([-v[1], v[0]]) / max(np.hypot(*v), 1e-9)
-            b = b + np.outer(np.sin(np.pi * s) * rng.gauss(0, 0.02 * L), nrm)
+            b = b + np.outer(np.sin(np.pi * s) * wob(g), nrm)
         return b
 
     def write(self, page: np.ndarray, x, y, text, step, right=W - 90, pressure=(0.82, 1.0)):
         """Write text from (x, line-centre y), wrapping back to x; returns the (x, y) after it."""
         rng, n = self.rng, self.box
+        lr = self.lines or rng
         drift, x_start = 0.0, x
-        x_line, tilt = x, rng.gauss(0, 0.012)               # each line on its own slight slope
+        x_line, tilt = x, wob(lr.gauss(0, 0.012))           # each line on its own slight slope
         # a run of Latin letters, digits and their signs ("420", "ppm", "6.5°C") is one word: never split
         runs = {m.start(): m.end() - m.start() for m in re.finditer(r"[A-Za-z0-9.%°/+\-]+", text)}
         inside = {i for s, L in runs.items() for i in range(s + 1, s + L)}
         for i, ch in enumerate(text):
+            if self.key:
+                self.rng = rng = random.Random(f"{self.key}:{self.n}")
+                self.n += 1
             need = self.size * 0.55 * runs[i] if i in runs else self.size
             # 避頭點: closing punctuation never starts a line; it hangs at the end instead
             if i not in inside and x + need > right and ch not in "，。、；：）」』！？…":
-                x, y = x_start + rng.uniform(-8, 8), y + step
-                x_line, tilt = x, rng.gauss(0, 0.012)
+                x, y = x_start + wob(lr.uniform(-8, 8)), y + step
+                x_line, tilt = x, wob(lr.gauss(0, 0.012))
             if ch in " 　":
                 x += self.size * (0.45 if ch == " " else 0.9)
                 continue
-            drift = 0.85 * drift + rng.gauss(0, 1.6)            # baseline wanders, not jumps
+            drift = 0.85 * drift + wob(rng.gauss(0, 1.6))            # baseline wanders, not jumps
             m = self.glyph(ch) * rng.uniform(*pressure)
             cols = np.flatnonzero(m.max(0) > 0.1)
             if not len(cols):
@@ -363,7 +436,7 @@ class Hand:
             ys, xs = slice(max(y0, 0), min(y0 + n, H)), slice(max(x0, 0), min(x0 + n, W))
             sub = m[ys.start - y0: ys.stop - y0, xs.start - x0: xs.stop - x0]
             page[ys, xs] = np.maximum(page[ys, xs], sub)
-            x += max(cols[-1] - cols[0], self.size * 0.2) + self.size * 0.08 + rng.gauss(0, self.size * 0.03)
+            x += max(cols[-1] - cols[0], self.size * 0.2) + self.size * 0.08 + wob(rng.gauss(0, self.size * 0.03), cap=i + 1 in inside)   # letters of a word stay together
         return x, y
 
 
@@ -458,11 +531,11 @@ def paste(ink, patch, x, y):
     np.maximum(ink[ys, xs], patch[ys.start - y:ys.stop - y, xs.start - x:xs.stop - x], out=ink[ys, xs])
 
 
-def draw_diagram(ink, hand, small, spec, area):
+def draw_diagram(ink, hand, small, spec, area, rng=None):
     """Hand-drawn diagram: a loose ellipse round each node, a bowed arrow with an open V head
     for each edge, its label written beside the arrow. Every line is one smooth pen stroke:
     the same no-wobble rule as the characters."""
-    rng, pen = hand.rng, hand.pen
+    rng, pen = rng or hand.rng, hand.pen
     nodes, edges = parse_diagram(spec)
     pos, centre = layout(nodes, edges, area, rng, hand.size)
     S = 2                                                  # lines drawn at 2x, then box-filtered
@@ -694,24 +767,30 @@ def parse_notes(path):
     return pages
 
 
-def render_page(n, title, items, seed=SEED):
+def render_page(n, title, items, seed=SEED, size=BODY, streams=False):
     """One page: title, headings and body in order, the diagram (if any) under the text.
-    Line spacing is the widest of a few that fits the page, decided by writing it out."""
-    for step in (110, 96, 83, 72):
-        rng = random.Random(seed + n)
-        big, body, small = Hand(rng), Hand(rng, BODY), Hand(rng, 48)
-        for h in (big, body, small):
+    Line spacing is the widest of a few that fits the page, decided by writing it out.
+    size is the body text height; headings, labels and line spacing scale with it.
+    streams=False is R1's single random stream; True gives each character its own (see Hand)."""
+    k = size / BODY
+    for step in (round(110 * k), round(96 * k), round(83 * k), round(72 * k)):
+        rng = random.Random(f"{seed}:{n}:page") if streams else random.Random(seed + n)
+        big, body, small = Hand(rng, round(SIZE * k)), Hand(rng, size), Hand(rng, round(48 * k))
+        for name, h in (("big", big), ("body", body), ("small", small)):
             h.slant, h.pen = SLANT, PEN
+            if streams:
+                h.key = f"{seed}:{n}:{name}"
+                h.lines = random.Random(h.key + ":lines")
         ink = np.zeros((H, W))
-        _, y = big.write(ink, 120 + rng.uniform(-10, 10), 100, title, step)
+        _, y = big.write(ink, 120 + wob(rng.uniform(-10, 10)), 100, title, step)
         y += step + 10
         fig = None
         for kind, level, text in items:
             if kind == "fig":
                 fig = text
                 continue
-            _, y = (big if kind == "head" else body).write(ink, 150 + level * 90 + rng.uniform(-8, 8), y, text, step)
-            y += step + rng.uniform(-6, 6)
+            _, y = (big if kind == "head" else body).write(ink, 150 + level * 90 + wob(rng.uniform(-8, 8)), y, text, step)
+            y += step + wob(rng.uniform(-6, 6))
         last = y - step + 40                               # bottom of the last written line
         if last < H - 70 and (fig is None or H - 80 - last >= 640):
             break
@@ -719,10 +798,10 @@ def render_page(n, title, items, seed=SEED):
         raise ValueError(f"page {n} does not fit")
     if fig:
         # a layout where some label has no clean place is drawn again from the next draw
-        tries = []
+        tries, frng = [], random.Random(f"{seed}:{n}:fig") if streams else None
         for _ in range(10):
             out = ink.copy()
-            tries.append((draw_diagram(out, body, small, fig, (130, last + 40, W - 130, H - 80)), out))
+            tries.append((draw_diagram(out, body, small, fig, (130, last + 40, W - 130, H - 80), frng), out))
             if not tries[-1][0]:
                 break
         bad, ink = min(tries, key=lambda t: len(t[0]))
@@ -740,12 +819,66 @@ def render_r1(pages=None):
         print(out.name, "line step", step)
 
 
+def render_set(messy, size, pages=None, seed=SEED):
+    """The note pages at one setting, into their own folder: JPGs, one PDF, and params.json."""
+    global MESSY
+    MESSY = messy
+    notes = parse_notes(HERE / "筆記稿.md")
+    out = HERE / f"_m{messy:g}_b{size}"
+    out.mkdir(exist_ok=True)
+    imgs = []
+    for n in pages or sorted(notes):
+        img, step = render_page(n, *notes[n], seed=seed, size=size, streams=True)
+        img.save(out / f"p{n:02d}.jpg", quality=90)
+        imgs.append(img)
+        print(out.name, f"p{n:02d}", "line step", step)
+    imgs[0].save(out / "notes.pdf", save_all=True, append_images=imgs[1:], resolution=250)
+    (out / "params.json").write_text(json.dumps(
+        {"messy": messy, "size": size, "seed": seed, "pages": pages or sorted(notes)}), encoding="utf-8")
+
+
+def check():
+    """MESSY must be a single variable: the same character draws the same random numbers at
+    every level, and level 0 is the template whatever the stream."""
+    global MESSY
+    after = {}
+    for MESSY in (0.0, 1.0, 2.0):
+        hd = Hand(random.Random(0), BODY)
+        hd.key, after[MESSY] = "t", []
+        for i, ch in enumerate("瘤學DNA280ppm"):
+            hd.rng = random.Random(f"t:{i}")
+            hd.glyph(ch)
+            after[MESSY].append(hd.rng.random())
+    assert after[0.0] == after[1.0] == after[2.0], "draw count depends on MESSY"
+    MESSY = 0.0
+    hd = Hand(random.Random(0), BODY)
+    hd.key = "t"
+    a, hd.rng = hd.glyph("瘤", 0.0), random.Random("x")
+    assert np.array_equal(a, hd.glyph("瘤", 0.0)), "MESSY 0 is not the template"
+    MESSY = 2.0                     # joints stay closed however messy (m read as "rn")
+    for ch in "m在地pk":
+        hd.glyph(ch, 0.0)
+        src = hd.cache[ch][0]
+        att = attachments(src, 0.04 * BODY)
+        hd.rng = random.Random(ch)
+        ys = snap([hd.stroke(a) for a in src], att)
+        for i, e, j, q, t in att:
+            gap = np.hypot(*((1 - t) * ys[j][q] + t * ys[j][q + 1] - ys[i][e]))
+            assert gap < 0.5, f"{ch}: stroke {i} ends {gap:.1f} px off stroke {j}"
+    MESSY = 1.0
+    print("ok")
+
+
 if __name__ == "__main__":
     import sys
     sys.stdout.reconfigure(encoding="utf-8")
     if sys.argv[1:2] == ["blend"]:
         blend_demo()
-    elif sys.argv[1:2] == ["r1"]:
+    elif sys.argv[1:2] == ["r1"]:          # R1's pages exactly as frozen (single stream, MESSY 1, size 55)
         render_r1([int(a) for a in sys.argv[2:]])
+    elif sys.argv[1:2] == ["render"]:      # render MESSY SIZE [page ...]
+        render_set(float(sys.argv[2]), int(sys.argv[3]), [int(a) for a in sys.argv[4:]])
+    elif sys.argv[1:2] == ["check"]:
+        check()
     else:
         demo()
