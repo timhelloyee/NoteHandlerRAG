@@ -26,6 +26,7 @@ FONT_B = Path("C:/Windows/Fonts/kaiu.ttf")
 W, H = 1580, 2044                                   # same as the R0 scans (250 DPI)
 GRID, INK = 55, (38, 72, 160)                       # R0: squared paper, blue ballpoint
 SIZE, BODY = 84, 55          # character height in px: R0 headings ~70-85, body text ~1 grid cell
+TIP, STUB = 1.1, 1.5          # brush tip / crossing stub, in units of the local half stroke width
 REF = 84                     # size the stroke templates are traced at (x2)
 
 
@@ -106,6 +107,17 @@ def chaikin(a, k=2):
     return a
 
 
+def chaikin_corners(a, k=3, cos=0.3):
+    """chaikin, but a turn sharper than ~70 degrees stays a corner: the pen stops and turns
+    there (D's stem meets its bowl), and rounding it off writes D as O."""
+    if len(a) < 3:
+        return a
+    d = np.diff(a, axis=0)
+    d = d / np.maximum(np.hypot(*d.T), 1e-9)[:, None]
+    cut = [0] + [i + 1 for i in range(len(d) - 1) if d[i] @ d[i + 1] < cos] + [len(a) - 1]
+    return np.vstack([chaikin(a[i:j + 1], k)[(i > 0):] for i, j in zip(cut, cut[1:])])
+
+
 def straighten(p, nb, L):
     """Replace the last L pixels before each junction by the stroke's own straight line:
     the medial axis bends toward every crossing, which shows as a kink in a pen stroke."""
@@ -135,14 +147,22 @@ def strokes(font, ch, box, size):
     near = distance_transform_edt(~sk) if sk.any() else np.full(sk.shape, np.inf)
     # a speck next to a stroke is a tapered tip the threshold cut off ("（"); alone it is a dot (：)
     out = [np.array([q[len(q) // 2]], float) for q in specks if min(near[p] for p in q) > size * 0.2]
-    paths = [p for p in paths if not (len(p) < spur and (len(nb[p[0]]) == 1) != (len(nb[p[-1]]) == 1))]
-    # short twigs off a junction (brush tips) are gone; now join the pieces into whole strokes
-    for a in merge(paths, nb, L):
-        out.append(chaikin(rdp(a, size * 0.06), 3))
+    dt = distance_transform_edt(inside)
+
+    def tip(p):
+        # a twig is a brush tip only if it stays inside the width of the stroke it sprouts
+        # from; one reaching past that is a short stroke of its own (疒's dots, 學's crosses)
+        j, e = (p[0], p[-1]) if len(nb[p[0]]) > 1 else (p[-1], p[0])
+        return np.hypot(j[0] - e[0], j[1] - e[1]) <= TIP * dt[j]
+    paths = [p for p in paths if not (len(p) < spur and (len(nb[p[0]]) == 1) != (len(nb[p[-1]]) == 1)
+                                      and tip(p))]
+    # brush tips are gone; now join the pieces into whole strokes
+    for a in merge(paths, nb, L, dt):
+        out.append(chaikin_corners(rdp(a, size * 0.06), 3))
     return [a / 2 for a in out]
 
 
-def merge(paths, nb, L):
+def merge(paths, nb, L, dt):
     """Skeleton pieces -> pen strokes. The skeleton breaks a stroke at every crossing (十 is
     four pieces); pieces meeting at a crossing that continue in a straight line are joined,
     so a stroke can later be moved as one thing without kinking where it crosses another."""
@@ -159,7 +179,8 @@ def merge(paths, nb, L):
                 parent[find(a)] = find(b)
     keep = []
     for p in paths:
-        if len(p) < L and p[0] in jun and p[-1] in jun:
+        # a piece between two junction pixels within one stroke width: one crossing, not a stroke
+        if len(p) < L and p[0] in jun and p[-1] in jun and len(p) <= STUB * max(dt[p[0]], dt[p[-1]]):
             parent[find(p[0])] = find(p[-1])        # a stub between two junction pixels
         else:
             keep.append(p)
@@ -202,7 +223,10 @@ def merge(paths, nb, L):
 def sdf(font, ch, box, clip=4):
     """(truncated signed distance, ink mask) of one character centred in a box."""
     im = Image.new("L", (box, box), 0)
-    ImageDraw.Draw(im).text((box // 2, box // 2), ch, font=font, fill=255, anchor="mm")
+    # Latin sits on a shared baseline (p and g hang below it); centring each letter on its own
+    # ink lifts p level with m. CJK stays centred: its box is the em square anyway
+    y, anchor = (box // 2 + int(0.38 * font.size), "ms") if ch.isascii() else (box // 2, "mm")
+    ImageDraw.Draw(im).text((box // 2, y), ch, font=font, fill=255, anchor=anchor)
     inside = np.asarray(im) > 127
     d = distance_transform_edt(~inside) - distance_transform_edt(inside)
     return np.clip(d, -clip, clip), inside   # truncated: far-away strokes must not erase a thin comma
@@ -227,7 +251,7 @@ def register(f, m, blurs=(6, 3)):
 
 
 _TEMPLATES = {}
-KAI_ONLY = "0"   # Xiaolai slashes its zero (reads as Ø); Taiwanese hands do not
+KAI_ONLY = "0"  # Xiaolai slashes its zero (reads as Ø)
 
 
 class Hand:
@@ -267,7 +291,9 @@ class Hand:
         t = rng.uniform(*self.blend) if t is None else t
         # the blend: take the stroke set of the nearer font and slide it the rest of the way
         # along the A->B correspondence (b(x + u) ~ a(x)); strokes are moved, never redrawn
-        src, k = (sa, t) if t < 0.5 and ch not in KAI_ONLY else (sb, t - 1)
+        # Latin is Xiaolai's alone: Kai's is a serif type face, and any share of it prints, not writes
+        latin = ch.isascii() and ch.isalnum()
+        src, k = (sb, t - 1) if ch in KAI_ONLY or (t >= 0.5 and not latin) else (sa, 0 if latin else t)
         s, sq = rng.uniform(0.9, 1.08), rng.uniform(0.94, 1.06)    # size, and wider/narrower
         r = np.radians(rng.uniform(-3, 3))
         c, si = np.cos(r), np.sin(r)
@@ -473,7 +499,7 @@ def draw_diagram(ink, hand, small, spec, area):
         d = toward - c
         return c + d / np.hypot(d[0] / rx, d[1] / ry) + gap * d / np.hypot(*d)
 
-    labels = []
+    labels, bad = [], []
     for a, b, lab in edges:
         pa, pb = shape[a][0], shape[b][0]
         mid, v = (pa + pb) / 2, pb - pa
@@ -492,6 +518,9 @@ def draw_diagram(ink, hand, small, spec, area):
         t = np.linspace(0, 1, 60)[:, None]
         curve = (1 - t) ** 2 * p0 + 2 * t * (1 - t) * ctrl + t ** 2 * p2
         line(curve)
+        for nm, (c, rx, ry) in shape.items():         # an arrow through a loop reads as going there
+            if nm not in (a, b) and ((((curve - c) / (rx, ry)) ** 2).sum(1)).min() < 1:
+                bad.append(f"arrow {a}→{b} runs through 「{nm}」")
         tip, back = curve[-1], curve[-1] - curve[-6]
         back = -back / np.hypot(*back)
         R = lambda g: np.array([[np.cos(g), -np.sin(g)], [np.sin(g), np.cos(g)]])
@@ -524,7 +553,8 @@ def draw_diagram(ink, hand, small, spec, area):
                     h, w = p.shape
                     c = curve[at] + n * (d + ext)
                     x, y = int(c[0] - w / 2), int(c[1] - h / 2)
-                    if x < 40 or y < 40 or x + w > W - 40 or y + h > H - 40:
+                    # never up among the written lines: a label there reads as part of the text
+                    if x < 40 or y < max(40, area[1]) or x + w > W - 40 or y + h > H - 40:
                         continue
                     cover = (ink[y:y + h, x:x + w] * (p > 0.05)).sum()                         + ink[max(y - 8, 0):y + h + 8, max(x - 8, 0):x + w + 8].sum() * 0.2
                     # the label must read as its own arrow's: its ink clearly nearer to that
@@ -541,8 +571,9 @@ def draw_diagram(ink, hand, small, spec, area):
                     if best is None or cost < best[0]:
                         best = (cost, x, y, p, ok)
         if best[0] >= 1e5:
-            print(f"warning: label 「{lab}」 crosses a line or is not clearly its own arrow's")
+            bad.append(f"label 「{lab}」 crosses a line or is not clearly its own arrow's")
         paste(ink, best[3], best[1], best[2])
+    return bad
 
 
 R0_P2_DIAGRAM = """畫 4 個方框：「岩漿」「火成岩」「沉積岩」「變質岩」，另外畫一個小方框「沉積物」。
@@ -687,7 +718,16 @@ def render_page(n, title, items, seed=SEED):
     else:
         raise ValueError(f"page {n} does not fit")
     if fig:
-        draw_diagram(ink, body, small, fig, (130, last + 40, W - 130, H - 80))
+        # a layout where some label has no clean place is drawn again from the next draw
+        tries = []
+        for _ in range(10):
+            out = ink.copy()
+            tries.append((draw_diagram(out, body, small, fig, (130, last + 40, W - 130, H - 80)), out))
+            if not tries[-1][0]:
+                break
+        bad, ink = min(tries, key=lambda t: len(t[0]))
+        for msg in bad:
+            print("warning:", msg)
     return paper(ink), step
 
 
