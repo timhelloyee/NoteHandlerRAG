@@ -24,11 +24,19 @@ HERE = Path(__file__).resolve().parent
 SUB = str.maketrans("₀₁₂₃₄₅₆₇₈₉⁺", "0123456789+")
 
 
+def _greek(m) -> str:
+    try:
+        return unicodedata.lookup(f"GREEK SMALL LETTER {m[1]}")
+    except KeyError:
+        return ""
+
+
 def norm(s: str) -> str:
     """The normalisation 關鍵事實.md specifies: drop markup, unify widths, case and subscripts."""
     s = unicodedata.normalize("NFKC", s or "").translate(SUB).lower()
     s = re.sub(r"\\x?(?:right)?arrow|\\to\b", "→", s)
-    s = re.sub(r"\\[a-z]+", "", s)                  # any other LaTeX command: markup, not content
+    s = re.sub(r"\\sim(?![a-z])", "~", s)                # a\sim b is the range a~b, as the key facts write it
+    s = re.sub(r"\\([a-z]+)", _greek, s)            # \beta is content (β); any other command is markup
     return re.sub(r"[\s*$\\{}^_]", "", s)
 
 
@@ -76,7 +84,7 @@ def score_answer(answer: str, cited: set, key: dict, abstain: bool) -> dict:
 
 
 # --- the two answer sources ----------------------------------------------------------
-def notebooklm_answers(sheet: Path) -> dict:
+def notebooklm_answers(sheet: Path, prefix: str = "R0") -> dict:
     """{qid: (answer, cited pages)}. The closing suggestion paragraph (💡/🌋/🌱/🫀 …) is the
     product offering a next question, not part of the answer, so it is dropped."""
     out = {}
@@ -86,14 +94,14 @@ def notebooklm_answers(sheet: Path) -> dict:
         paras = [p for p in body.strip().split("\n\n")]
         if paras and unicodedata.category(paras[-1].strip()[:1] or " ") == "So":
             paras = paras[:-1]
-        out[qid] = ("\n\n".join(paras), {int(n) for n in re.findall(r"R0_p(\d+)", cites)})
+        out[qid] = ("\n\n".join(paras), {int(n) for n in re.findall(prefix + r"_p(\d+)", cites)})
     return out
 
 
-def notehandler_answers(run: Path) -> dict:
+def notehandler_answers(run: Path, prefix: str = "R0") -> dict:
     out = {}
     for r in json.loads((run / "answers.json").read_text(encoding="utf-8")):
-        pages = {int(n) for s in r.get("sources") or [] for n in re.findall(r"R0_p(\d+)", s["id"])}
+        pages = {int(n) for s in r.get("sources") or [] for n in re.findall(prefix + r"_p(\d+)", s["id"])}
         out[r["id"]] = (r.get("answer") or "", pages)
     return out
 
