@@ -105,6 +105,36 @@ def sys2():
     ingest_and_answer(RES / "sys2", "r1", add)
 
 
+def pilot():
+    """R2設計 §9: R1's pages re-rendered at another setting (handwrite.py render M S -> _mM_bS/),
+    read once by Gemini through the app as in system 2, scored like the recognition layer. No answers.
+        python eval/r1/run_r1.py pilot _m1.5_b42"""
+    src = HERE / sys.argv[2]
+    out = RES / f"pilot{src.name}"
+    rag_core = app(out / "store")
+    from run_baseline import retry
+    import score as S
+    from handwrite import parse_notes
+    from score_r1 import gold_text
+    notes = parse_notes(HERE / "筆記稿.md")
+    assert all((src / f"p{n:02d}.jpg").is_file() for n in notes), f"render all 24 pages into {src.name} first"
+    (out / "transcripts").mkdir(parents=True, exist_ok=True)
+    rows, N, E = [], 0, 0
+    for n in sorted(notes):
+        f, p = out / "transcripts" / f"p{n:02d}.md", src / f"p{n:02d}.jpg"
+        if not f.is_file():
+            retry(lambda: rag_core.add_image_note("r2", p.name, str(p), source=f"r2/{p.name}", model=MODEL), f.name)
+            f.write_text(rag_core.get_note_text("r2", p.name) or "", encoding="utf-8")
+        ref = S.text_only(gold_text(n, notes))
+        s, d, _ = S.edit_counts(ref, S.text_only(S.model_body(f.read_text(encoding="utf-8"))))
+        rows.append(f"| p{n} | {len(ref)} | {s} | {d} |")
+        N, E = N + len(ref), E + s + d
+    rep = [f"# 可行性試讀：{src.name}（{MODEL}）", "", f"漏/錯字 {E}/{N} = {E / N:.2%}（R1 原設定：3/3128 = 0.10%）", "",
+           "| 頁 | 標準字數 | 錯字 S | 漏字 D |", "|---|---|---|---|"] + rows
+    (out / "report.md").write_text("\n".join(rep) + "\n", encoding="utf-8")
+    print(rep[2])
+
+
 def bundle():
     src = (ROOT / "app" / "rag_core.py").read_text(encoding="utf-8")
     body = src[src.index("def describe_image"):]
@@ -343,4 +373,4 @@ def sheet():
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     {"sys2": sys2, "bundle": bundle, "qwen": qwen, "reread": reread, "sys3": sys3,
-     "selftest": selftest, "sheet": sheet}[sys.argv[1]]()
+     "selftest": selftest, "sheet": sheet, "pilot": pilot}[sys.argv[1]]()

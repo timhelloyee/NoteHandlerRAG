@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NoteHandler 研究成果總整理</title>
+<meta name="claude:search" content="手寫筆記辨識與問答研究從專案開始到最近一輪實驗的成果總整理，依研究順序排列：產品、結構檢索、研究轉向、R0 基準、R0 辨識方法比較、合成測驗、R1、綜合與下一步。開頭有可點擊的目錄。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&display=swap">
+<style>
+/* VOICE research results digest for the author, advisor and teammates; calm, finding-first
+   IDEA a graded lab notebook read in the order the work happened: ink for measurements, red pen for what failed, slate for what worked
+   COLOUR white paper, blue-black ink, grading red, slate, pale panels (same identity as the R1 report)
+   TYPE Noto Serif TC 700 display + Noto Sans TC text
+   LAYOUT title, then a numbered table of contents; one band per research stage in date order; synthesis and next steps last */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#10191e);--ink:light-dark(#121a2b,#e8edf2);--soft:light-dark(#4a5568,#a9b4c0);--red:light-dark(#d4211a,#ff6b5e);--slate:light-dark(#2e6f8e,#6fb3d2);--panel:light-dark(#e9f0f4,#18252c);--rule:light-dark(#c9d3da,#2c3b44);--pale:light-dark(#b9c8d3,#3b5361)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,52px);padding-inline:max(5vw,16px)}
+.alt{background:var(--panel)}
+.wrap{max-width:1180px;margin:0 auto}
+h1,h2{font-family:"Noto Serif TC","Songti TC","PMingLiU",serif;letter-spacing:-.01em;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,4.4vw,48px);line-height:1.2}
+h2{font-size:clamp(22px,2.6vw,28px);line-height:1.3;margin-bottom:14px}
+h3{font-size:17px;margin:22px 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+ul{margin:0 0 12px;padding-left:1.3em;max-width:72ch}
+li{margin-bottom:4px}
+.tab{display:inline-block;background:var(--red);color:#fff;font-size:13px;font-weight:700;padding:3px 10px;margin-bottom:14px}
+.meta{font-size:15px;color:var(--soft);margin-top:10px}
+.stage{font-size:14px;font-weight:700;color:var(--slate);letter-spacing:.04em;margin-bottom:6px;font-variant-numeric:tabular-nums}
+.toc{list-style:none;counter-reset:t;padding:0;margin:26px 0 0;max-width:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 clamp(16px,2.4vw,32px)}
+.toc li{counter-increment:t;margin:0;border-top:1px solid var(--rule)}
+.toc a{display:grid;grid-template-columns:2em minmax(0,1fr);gap:2px 8px;padding:10px 4px;color:var(--ink);text-decoration:none}
+.toc a::before{content:counter(t);grid-row:span 2;font-family:"Noto Serif TC",serif;font-size:22px;font-weight:700;color:var(--slate);line-height:1.15}
+.toc a span{font-weight:700;line-height:1.4}
+.toc a small{color:var(--soft);font-size:13px;font-variant-numeric:tabular-nums}
+.toc a:hover span,.toc a:focus-visible span{text-decoration:underline;color:var(--slate)}
+.toc a:focus-visible{outline:2px solid var(--slate);outline-offset:2px}
+.top{font-size:14px;margin-top:18px}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(20px,3vw,44px)}
+.panel{background:var(--panel);padding:20px clamp(16px,2vw,24px)}
+.alt .panel{background:var(--bg)}
+.cap{font-size:14px;color:var(--soft);margin:10px 0 0}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;font-variant-numeric:tabular-nums}
+th,td{padding:8px 10px;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+th{font-weight:700;border-bottom:2px solid var(--ink)}
+td.n,th.n{text-align:right;white-space:nowrap}
+.ok{color:var(--slate);font-weight:700;white-space:nowrap}
+.bad{color:var(--red);font-weight:700;white-space:nowrap}
+.mid{color:var(--soft);font-weight:700;white-space:nowrap}
+.figs{display:grid}
+.fr{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 16px;align-items:baseline;padding:12px 0;border-bottom:1px solid var(--rule)}
+.big{font-family:"Noto Serif TC",serif;font-size:clamp(24px,2.8vw,32px);font-weight:700;line-height:1;white-space:nowrap;font-variant-numeric:tabular-nums}
+.big.s{color:var(--slate)}
+.big.r{color:var(--red)}
+.fr span{font-size:15px;line-height:1.45}
+.bars{display:grid;gap:6px;margin-top:8px}
+.br{display:grid;grid-template-columns:11.5em minmax(0,1fr) 2.2em;gap:10px;align-items:center;font-size:14px;line-height:1.3}
+.br .t{position:relative;height:18px}
+.br .t i{position:absolute;left:0;top:0;bottom:0;background:var(--pale)}
+.br.base .t i{background:var(--ink)}
+.br.win .t i{background:var(--slate)}
+.br.worse .t i{background:var(--red)}
+.br.ref .t i{background:transparent;border:2px solid var(--pale)}
+.br .v{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.br.win{font-weight:700}
+.line{position:absolute;top:-4px;bottom:-4px;border-left:2px dashed var(--ink);z-index:1}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--soft);margin-top:12px}
+.legend i{display:inline-block;width:12px;height:12px;margin-right:6px;vertical-align:-1px}
+.hyp{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:8px 0 26px}
+.h{border-top:4px solid var(--pale);padding-top:10px}
+.h.part{border-color:var(--slate)}
+.h.no{border-color:var(--red)}
+.h b{display:block;font-size:15px}
+.h .st{font-family:"Noto Serif TC",serif;font-size:22px;font-weight:700;line-height:1.3}
+.h.part .st{color:var(--slate)}
+.h.no .st{color:var(--red)}
+.h span{display:block;font-size:14px;color:var(--soft);line-height:1.5;margin-top:4px}
+.db{display:grid;gap:16px;margin-top:6px}
+.dr{display:grid;grid-template-columns:9.5em minmax(0,1fr) 5em;gap:12px;align-items:center}
+.dr small{display:block;color:var(--soft);font-size:13px}
+.track{position:relative;height:32px;border-left:1px solid var(--rule)}
+.track::after{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px dashed var(--rule)}
+.seg{position:absolute;top:calc(50% - 3px);height:6px;z-index:1}
+.dot{position:absolute;top:50%;width:15px;height:15px;border-radius:50%;transform:translate(-50%,-50%);z-index:2}
+.dv{font-size:15px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.lessons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 clamp(20px,3vw,44px)}
+.lesson{padding:14px 0;border-top:1px solid var(--rule)}
+.lesson h3{margin:0 0 4px}
+.steps{list-style:none;counter-reset:s;padding:0;margin:0;max-width:none}
+.steps li{counter-increment:s;display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:4px 12px;padding:12px 0;border-top:1px solid var(--rule);margin:0}
+.steps li::before{content:counter(s);font-family:"Noto Serif TC",serif;font-size:24px;font-weight:700;color:var(--slate);line-height:1.1}
+code{font-size:14px;background:var(--panel);padding:1px 5px;overflow-wrap:anywhere}
+.alt code{background:var(--bg)}
+a{color:var(--slate)}
+section{scroll-margin-top:8px}
+@media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
+@media(max-width:900px){.toc{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:860px){.cols,.lessons{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.toc,.hyp{grid-template-columns:minmax(0,1fr)}.br{grid-template-columns:8em minmax(0,1fr) 2em;gap:6px;font-size:13px}.dr{grid-template-columns:6.5em minmax(0,1fr) 4.2em;gap:8px}.dr small{display:none}table{font-size:13px}th,td{padding:6px 4px}}
+</style>
+</head>
+<body>
+
+<header class="band" id="toc">
+  <div class="wrap">
+    <span class="tab">NoteHandler</span>
+    <h1>研究成果總整理</h1>
+    <p class="meta">範圍：2026-06-02 第一個 commit 到 R1 計分完成。整理日期 2026-12-10。依研究進行的順序排列，數字為標準稿修正後重算的版本。</p>
+    <nav aria-label="目錄">
+      <ol class="toc">
+        <li><a href="#s1"><span>產品：可檢查、可追溯出處的筆記問答 App</span><small>2026-06～09</small></a></li>
+        <li><a href="#s2"><span>舊研究線：結構幫不幫檢索</span><small>2026-08-31～09-07</small></a></li>
+        <li><a href="#s3"><span>研究轉向：手寫辨識與可驗證問答</span><small>2026-09-17～09-21</small></a></li>
+        <li><a href="#s4"><span>R0 基準：NoteHandler 對 NotebookLM</span><small>2026-11-02</small></a></li>
+        <li><a href="#s5"><span>R0 辨識方法比較</span><small>2026-11-02～11-09</small></a></li>
+        <li><a href="#s6"><span>合成測驗：在新資料上重現</span><small>2026-11-30</small></a></li>
+        <li><a href="#s7"><span>R1：回答層驗證</span><small>2026-12-03～12-10</small></a></li>
+        <li><a href="#s8"><span>綜合：假設現況、方法總表、教訓、限制</span><small>截至 2026-12-10</small></a></li>
+        <li><a href="#s9"><span>下一步：R2</span><small>規劃中</small></a></li>
+      </ol>
+    </nav>
+  </div>
+</header>
+
+<section class="band alt" id="s1">
+  <div class="wrap cols">
+    <div>
+      <div class="stage">1 ｜ 2026-06～09</div>
+      <h2>產品：可檢查、可追溯出處的筆記問答 App</h2>
+      <p>2026-06-02 從 Jupyter notebook ＋ CLIP 的多模態 RAG 開始，06-08 部署到 Hugging Face Space，之後改用 e5-base 嵌入、重構成 FastAPI App。8 月加上 Google 登入與 GitHub、HF 雙部署，並清除 git 歷史中的向量庫，筆記改存私有 HF Dataset。</p>
+      <p>9 月中定下設計原則：盡量減少 LLM 判斷，LLM 只負責辨識與回答，分類、範圍、出處由使用者或程式決定。</p>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>功能</th><th>內容</th></tr></thead>
+        <tbody>
+          <tr><td>上傳與辨識</td><td>圖片、PDF 交給 Gemini 讀成文字；原稿與辨識文字並排，可檢查、可修改</td></tr>
+          <tr><td>問答</td><td>60,000 字元以內整份送出，超過才檢索；回答依問題範圍</td></tr>
+          <tr><td>答案出處</td><td>每個重點標〔來源：檔名 第 N 頁〕，程式核對存在才保留</td></tr>
+          <tr><td>分類系統</td><td>新增、改名、刪除、拖曳；移動不重新嵌入</td></tr>
+          <tr><td>帳號與資料</td><td>後端驗證 Google 登入；筆記不進 git，同步狀態以橫幅顯示</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="wrap"><p class="top"><a href="#toc">回到目錄</a></p></div>
+</section>
+
+<section class="band" id="s2">
+  <div class="wrap cols">
+    <div>
+      <div class="stage">2 ｜ 2026-08-31～09-07</div>
+      <h2>舊研究線：保留筆記結構測不出檢索效果</h2>
+      <p>29 題、62 頁的檢索實驗。真實使用者在 60,000 字元以內整份送出，幾乎用不到檢索，實驗必須強制關掉整份送出才量得到。</p>
+      <p>結論：結構不是檢索的瓶頸，研究主軸改成「結構有沒有被正確讀出來」。</p>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>發現</th><th>證據</th></tr></thead>
+        <tbody>
+          <tr><td>保留結構測不出效果</td><td>結構切塊對基準：e5 +0.001、Qwen3 +0.027，Holm 校正後都不顯著</td></tr>
+          <tr><td>換嵌入模型是最大的槓桿</td><td>e5 → Qwen3-0.6B，MRR 0.799 → 0.871，未達顯著</td></tr>
+          <tr><td>天花板效應</td><td>29 題中 20 題原本就排第一</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="wrap"><p class="top"><a href="#toc">回到目錄</a></p></div>
+</section>
+
+<section class="band alt" id="s3">
+  <div class="wrap cols">
+    <div>
+      <div class="stage">3 ｜ 2026-09-17～09-21</div>
+      <h2>研究轉向：手寫筆記的結構忠實辨識與可驗證問答</h2>
+      <p>與指導老師討論、整理文獻後定下三個假設，並決定研究量的是「沒有使用者修正」的原始輸出：意見不一致由程式投票決定，不由使用者或 LLM 決定。接著寫 R0 的筆記與題組。</p>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>假設</th><th>內容</th></tr></thead>
+        <tbody>
+          <tr><td>H1</td><td>疊加步驟（提示詞、投票、重讀等）能提升辨識正確率</td></tr>
+          <tr><td>H2（主要主張）</td><td>NoteHandler 回答正確率高於 NotebookLM</td></tr>
+          <tr><td>H3</td><td>H2 的差距來自辨識</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="wrap"><p class="top"><a href="#toc">回到目錄</a></p></div>
+</section>
+
+<section class="band" id="s4">
+  <div class="wrap cols">
+    <div>
+      <div class="stage">4 ｜ 2026-11-02</div>
+      <h2>R0 基準：回答層兩邊都答對 22/23</h2>
+      <p>作者手寫 8 頁、23 題，標準稿 914 字。NoteHandler 的辨識 baseline（Gemini 3.1 Flash Lite 整頁）讀錯 13 字。</p>
+      <p>兩邊都只錯 A7，原因不同：NotebookLM 把筆記上的譯名換成另一個譯名；NoteHandler 是辨識讀錯、錯誤一路傳到答案。A7 與 B2 是 H3 目前僅有的兩條「讀錯 → 答錯」傳遞鏈。NotebookLM 看不到辨識稿，無法比較兩邊答錯的原因。</p>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>系統</th><th class="n">答案</th><th class="n">出處</th><th class="n">筆記外用詞</th></tr></thead>
+        <tbody>
+          <tr><td>NotebookLM</td><td class="n">22/23</td><td class="n">21/23</td><td class="n">13.5%</td></tr>
+          <tr><td>NoteHandler</td><td class="n">22/23</td><td class="n">23/23</td><td class="n">8.1%</td></tr>
+        </tbody>
+      </table>
+      <h3>評量工具（全部是確定性的程式）</h3>
+      <table>
+        <thead><tr><th>工具</th><th>可靠度</th></tr></thead>
+        <tbody>
+          <tr><td>字元錯誤率（漏字＋錯字，不計標點）</td><td>溫度 0 重跑完全相同</td></tr>
+          <tr><td>關鍵事實比對（看回答前定稿並記雜湊）</td><td>已知盲點：子字串、順序、LaTeX 符號</td></tr>
+          <tr><td>三條「沒有依據」規則</td><td>錯誤注入：壞句抓到 159/159、8/8、12/12；好句誤報 0/38、0/8、6/19</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="wrap"><p class="top"><a href="#toc">回到目錄</a></p></div>
+</section>
+
+<section class="band alt" id="s5">
+  <div class="wrap">
+    <div class="stage">5 ｜ 2026-11-02～11-09</div>
+    <h2>R0 辨識方法比較：只有「找可疑處 → 裁切重讀 → 程式投票」有效</h2>
+    <div class="cols">
+      <div class="panel">
+        <h3 style="margin-top:0">每種讀法讀錯幾個字（標準稿 914 字）</h3>
+        <div class="bars" id="bars"></div>
+        <div class="legend"><span><i style="background:var(--ink)"></i>baseline</span><span><i style="background:var(--slate)"></i>有效</span><span><i style="background:var(--pale)"></i>無效</span><span><i style="background:var(--red)"></i>更差</span><span><i style="border:2px solid var(--pale)"></i>換模型（參考）</span></div>
+        <p class="cap">虛線是 baseline 的 13 字。R0 上任何改動都會讓錯字洗牌 ±2–3，要少 4 個以上才算有效。Claude Haiku 5.5（47 字）沒有畫出。</p>
+      </div>
+      <div>
+        <div class="figs">
+          <div class="fr"><div class="big s">13 → 9</div><span>重讀投票：Gemini 與 Qwen 讀法不同處裁切重讀、程式投票，改對 4、改錯 0</span></div>
+          <div class="fr"><div class="big r">13 → 16</div><span>同一模型讀 5 次投票反而更差</span></div>
+          <div class="fr"><div class="big">0 / 9</div><span>從 G0 挖出的易混字清單標了 35 字，沒抓到任何錯；清單因人而異</span></div>
+          <div class="fr"><div class="big">3 / 12</div><span>一般寫法的 LLM 評審只判出 3 題相似字錯誤（嚴格寫法 10/12、機械判定 11/12），會蓋掉 A7、B2 的傳遞鏈，所以全部改用機械判定</span></div>
+        </div>
+        <h3>標準稿修正</h3>
+        <p>R0 標準稿由 Claude 起草、作者檢查。用「其他模型讀法一致、只有標準稿不同」找出 6 處，4 處確實是標準稿錯，已修正並重算所有分數。</p>
+        <h3>R0 上看到的錯誤性質</h3>
+        <ul>
+          <li>Gemini 有改不掉的固定錯：「蒸氣機」裁到一行、放大 3 倍、明講不要改字，仍讀成「蒸汽機」。</li>
+          <li>Gemini 3 Flash 沒有減少換詞，還會依常識改寫內容。</li>
+          <li>Qwen 是看錯字形，有 6 個非詞；Claude 的替換幾乎都往高頻（水份→水分、乃→是）。</li>
+          <li>R0 的筆誤「時」，四種讀法有三種改掉。</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="wrap"><p class="top"><a href="#toc">回到目錄</a></p></div>
+</section>
+
+<section class="band" id="s6">
+  <div class="wrap cols">
+    <div>
+      <div class="stage">6 ｜ 2026-11-30</div>
+      <h2>合成測驗：重讀投票在事先登記的新資料上重現</h2>
+      <p>教育部辭典中同一個詞的兩種寫法，排成 2 套手寫字型 × 162 項，共 324 項；規則在任何模型讀之前凍結。</p>
+      <h3>剩下的 14 個錯為什麼修不好</h3>
+      <ul>
+        <li>5 個是兩個模型一起讀錯，標不出可疑。</li>
+        <li>9 個是 Gemini 重讀和 Gemini 原讀投同一邊，第三票不獨立。</li>
+      </ul>
+      <h3>錯誤的方向（中研院平衡語料庫分類）</h3>
+      <ul>
+        <li>Gemini 把字換成更常見的寫法：往高頻 20/116，往低頻 0/120。</li>
+        <li>「往大陸用法改」沒有方向性：往大陸 3/44、往台灣 3/44（R0 只根據 2 組詞提出）。</li>
+        <li>Qwen 一般字錯 5.3%，Gemini 0.5%。</li>
+      </ul>
+    </div>
+    <div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>讀法</th><th class="n">讀錯</th><th class="n">改對／改錯</th><th class="n">p</th></tr></thead>
+          <tbody>
+            <tr><td>Gemini 整頁（baseline）</td><td class="n">28</td><td class="n">—</td><td class="n">—</td></tr>
+            <tr><td><b>重讀投票（主要結果）</b></td><td class="n"><b>14</b></td><td class="n">14／0</td><td class="n">0.0001</td></tr>
+            <tr><td>第三票 PaddleOCR</td><td class="n">15</td><td class="n">14／1</td><td class="n">0.001</td></tr>
+            <tr><td>第三票 HunyuanOCR</td><td class="n">13</td><td class="n">16／1</td><td class="n">0.0003</td></tr>
+            <tr><td>Qwen 整頁</td><td class="n">23</td><td class="n">22／17</td><td class="n">0.52</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="cap">p 為 McNemar 精確檢定，與 baseline 配對比較。同一天也在 R0 上試了 OCR 專用模型當第三票：PaddleOCR-VL 13 → 10，HunyuanOCR 13 → 13；OCR 模型不會換成常見寫法，但讀不太懂手寫，約 2/3 的可疑處棄權。</p>
+    </div>
+  </div>
+  <div class="wrap"><p class="top"><a href="#toc">回到目錄</a></p></div>
+</section>
+
+<section class="band alt" id="s7">
+  <div class="wrap cols">
+    <div>
+      <div class="stage">7 ｜ 2026-12-03～12-10</div>
+      <h2>R1：題目太容易，加不加投票都 96/96</h2>
+      <p>為了驗證回答層，用仿手寫排版程式由筆記稿排出 24 頁（文字部分 3128 字）並出 96 題，全部在任何模型讀之前凍結。主要比較原定為系統 3（NoteHandler＋重讀投票）對系統 1（NotebookLM）。</p>
+      <ul>
+        <li>常識對照：不附筆記問 Gemini，A–C 類 80 題就答對 51 題，題目量不到「讀筆記」的能力。</li>
+        <li>Gemini 只讀錯 3 字（0.10%），投票改動 4 處全部改壞，都是兩個模型「格式不同」被當成「讀法不同」。</li>
+        <li>計分時修正兩個正規化錯誤：LaTeX 希臘字母與範圍符號被當成格式刪掉。兩次都由作者決定修正，並在變更紀錄寫明當時已看過哪些結果。</li>
+        <li>NotebookLM 的提問單已準備，因為題目太容易，暫不執行。</li>
+      </ul>
+      <p><a href="https://claude.ai/artifact/QBiDrdtBmvf2qYXsxV3qpr">R1 回答層實驗報告</a></p>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>系統</th><th class="n">答案</th><th class="n">出處</th><th class="n">筆記外用詞</th><th class="n">辨識讀錯</th></tr></thead>
+        <tbody>
+          <tr><td>系統 2（Gemini）</td><td class="n">96/96</td><td class="n">96/96</td><td class="n">7.2%</td><td class="n">3</td></tr>
+          <tr><td>系統 3（＋重讀投票）</td><td class="n">96/96</td><td class="n">96/96</td><td class="n">8.0%</td><td class="n">6</td></tr>
+          <tr><td>系統 1（NotebookLM）</td><td class="n">未測</td><td class="n">—</td><td class="n">—</td><td class="n">—</td></tr>
+        </tbody>
+      </table>
+      <p class="cap">D 類（筆記沒有的）16 題全部正確拒答，A–C 類 80 題沒有誤拒答。讀錯的 3 字都不在任何關鍵事實裡。</p>
+    </div>
+  </div>
+  <div class="wrap"><p class="top"><a href="#toc">回到目錄</a></p></div>
+</section>
+
+<section class="band" id="s8">
+  <div class="wrap">
+    <div class="stage">8 ｜ 截至 2026-12-10</div>
+    <h2>綜合：辨識層有一個有效方法，回答層還沒分出高下</h2>
+    <div class="hyp">
+      <div class="h part"><b>H1 疊加步驟提升辨識</b><div class="st">部分成立</div><span>重讀投票在 R0、合成測驗有效；其他步驟無效或未測</span></div>
+      <div class="h no"><b>H2 回答比 NotebookLM 準</b><div class="st">尚未證明</div><span>R0 打平 22/23；R1 題目太容易</span></div>
+      <div class="h"><b>H3 差距來自辨識</b><div class="st">只有個案</div><span>R0 的 A7、B2</span></div>
+    </div>
+    <div class="cols">
+      <div class="panel">
+        <h3 style="margin-top:0">三次測驗，投票前後讀錯的數量</h3>
+        <div class="db" id="db"></div>
+        <div class="legend"><span><i style="background:var(--ink);border-radius:50%"></i>只用 Gemini</span><span><i style="background:var(--slate);border-radius:50%"></i>投票後變少</span><span><i style="background:var(--red);border-radius:50%"></i>投票後變多</span></div>
+        <p class="cap">R0、R1 是讀錯的字數，合成測驗是讀錯的測試項數；總量不同，只比較方向。重讀投票在 baseline 讀錯夠多時有效，在幾乎不錯的稿上只會改壞。</p>
+      </div>
+      <div class="scroll">
+        <h3 style="margin-top:0">方法總表</h3>
+        <table>
+          <thead><tr><th>方法</th><th>測在</th><th>結果</th><th>判定</th></tr></thead>
+          <tbody id="mt"></tbody>
+        </table>
+      </div>
+    </div>
+    <h3>方法學上的教訓</h3>
+    <div class="lessons" id="ls"></div>
+    <h3>限制</h3>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>限制</th><th>影響</th></tr></thead>
+        <tbody>
+          <tr><td>真實筆跡只有 R0 的 8 頁、一位作者</td><td>結論可能只適用這個人的字</td></tr>
+          <tr><td>合成測驗與 R1 用字型排版</td><td>比真實筆跡工整，看錯字形的錯較少</td></tr>
+          <tr><td>題目太容易</td><td>回答層分不出系統</td></tr>
+          <tr><td>NotebookLM 看不到辨識稿</td><td>辨識層沒有外部對照</td></tr>
+          <tr><td>機械判定的盲點</td><td>子字串、順序、LaTeX 符號；已知的都列出並修正或註明</td></tr>
+          <tr><td>G0 的 66 頁真實筆記沒有使用</td><td>標準稿是 AI 校正的，對 Gemini 有利</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="wrap"><p class="top"><a href="#toc">回到目錄</a></p></div>
+</section>
+
+<section class="band alt" id="s9">
+  <div class="wrap cols">
+    <div>
+      <div class="stage">9 ｜ 已凍結，待執行</div>
+      <h2>下一步：R2 難度靠內容，主要比較系統 3 對系統 2</h2>
+      <p>2026-12-13 筆記、題組、關鍵事實與 24 頁圖已凍結（<code>eval/r2/凍結雜湊.txt</code>）。設計見 <code>handoff/R2設計.md</code>。</p>
+      <h3>接下來</h3>
+      <ul>
+        <li>不看筆記問 Gemini 一次，標出常識題。</li>
+        <li>系統 2、系統 3 讀頁面、回答 96 題，機械評分。</li>
+      </ul>
+      <h3>其他進行中</h3>
+      <ul>
+        <li>gemini-3.7-flash 的 R0 測試兩次都因 Gemini 回 503 中斷；gemini-3.8-flash 正在跑。</li>
+        <li>投票的格式弱點還沒修，修之前要先在 R1 上回測。</li>
+      </ul>
+    </div>
+    <ol class="steps">
+      <li><div><b>主要比較改成系統 3 對系統 2</b>：證明重讀投票本身的效果，NotebookLM 改為次要比較。</div></li>
+      <li><div><b>難度靠內容，不靠寫得更亂</b>：字級 42、潦草程度 1.5 試讀，漏/錯字 0.16%，和原設定的 0.10% 差不多；調高潦草程度只會產生人不會寫出的錯字。改成答案落在筆記獨有的數字、人名、少見字上。</div></li>
+      <li><div><b>與現實不符的內容</b>：A–C 類 80 題中有 20 題答案刻意和常識不同，以筆記為準；回答寫出現實版本就算錯。</div></li>
+      <li><div><b>回答提示詞加一條</b>：參考資料和常識不同時，以參考資料為準。這是 App 本身的改動。</div></li>
+      <li><div><b>常識題不刪</b>：只做標記，主要比較在全部題目和去掉標記題的子集各算一次。</div></li>
+      <li><div><b>排版程式修正</b>：「母」「灬」的點、「艹」的兩短豎原本會被刪掉，已修好；R1 已凍結，不受影響。</div></li>
+    </ol>
+  </div>
+  <div class="wrap">
+    <p class="top"><a href="#toc">回到目錄</a></p>
+    <p class="cap">來源：<code>handoff/研究成果總整理.md</code>，以及 <code>實驗架構.md</code> 第十一節、<code>合成測驗設計.md</code>、<code>R1設計.md</code>、<code>R2設計.md</code>、每日紀錄。筆記內容、題目與標準答案不列在本頁。</p>
+  </div>
+</section>
+
+<script>
+{
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+  const r0 = [
+    ["Claude Opus 5.5 整頁", 5, "ref"], ["三模型逐字多數決", 8, ""], ["Claude Sonnet 5.5 切塊", 8, "ref"],
+    ["Gemini ＋重讀投票", 9, "win"], ["Gemini 切塊放大", 11, ""], ["提示詞：台灣用法", 11, ""],
+    ["提示詞：F3b", 12, ""], ["Gemini 3.1 Flash Lite 整頁", 13, "base"], ["Gemini 3 Flash 整頁", 13, ""],
+    ["提示詞：完全一致", 14, "worse"], ["同模型讀 5 次投票", 16, "worse"], ["Qwen3-VL-8B 整頁", 17, "worse"]
+  ];
+  const max = 18, pc = v => (v / max * 100).toFixed(2) + "%";
+  document.getElementById("bars").innerHTML = r0.map(([n, v, c]) =>
+    `<div class="br ${c}"><span>${esc(n)}</span><div class="t"><i style="width:${pc(v)}"></i><span class="line" style="left:${pc(13)}"></span></div><span class="v">${v}</span></div>`).join("");
+
+  const runs = [["R0 真實筆跡", "914 字", 13, 9], ["合成測驗", "324 項", 28, 14], ["R1 仿手寫", "3128 字", 3, 6]];
+  const dm = 30, dp = v => (v / dm * 100) + "%";
+  document.getElementById("db").innerHTML = runs.map(([n, s, a, b]) => {
+    const c = b > a ? "var(--red)" : "var(--slate)", lo = Math.min(a, b), hi = Math.max(a, b);
+    return `<div class="dr"><div>${esc(n)}<small>${esc(s)}</small></div><div class="track">
+      <div class="seg" style="left:${dp(lo)};width:calc(${dp(hi)} - ${dp(lo)});background:${c}"></div>
+      <div class="dot" style="left:${dp(a)};background:var(--ink)"></div><div class="dot" style="left:${dp(b)};background:${c}"></div></div>
+      <div class="dv">${a} → <b style="color:${c}">${b}</b></div></div>`;
+  }).join("");
+
+  const mt = [
+    ["改提示詞（F3b、台灣用法、完全一致）", "R0", "11–14 字，洗牌", "bad", "無效"],
+    ["同一模型讀 5 次投票", "R0", "13 → 16", "bad", "更差"],
+    ["換更新的 Gemini（3 Flash）", "R0", "13 → 13", "bad", "無效"],
+    ["易混字清單（從 G0 挖字對）", "R0", "標 35 字，抓到 0/9", "bad", "無效"],
+    ["切塊放大", "R0", "13 → 11", "mid", "差距小"],
+    ["三模型逐字多數決", "R0", "8，比 Opus 單獨差", "bad", "無效"],
+    ["Gemini ＋ Qwen 找可疑處 → 裁切重讀 → 程式投票", "R0、合成、R1", "13 → 9；28 → 14（p = 0.0001）；R1 3 → 6", "ok", "有錯可修時有效"],
+    ["第三票換成 OCR 專用模型", "R0、合成", "只多修 1–2 個", "mid", "幫助小"],
+    ["換成 Claude Opus 5.5", "R0", "13 → 5", "mid", "參考上限"],
+    ["前處理（拉正、對比）", "—", "未測", "mid", "未測"],
+    ["圖形轉 Mermaid", "—", "未測", "mid", "未測"]
+  ];
+  document.getElementById("mt").innerHTML = mt.map(([m, w, r, c, v]) =>
+    `<tr><td>${esc(m)}</td><td>${esc(w)}</td><td>${esc(r)}</td><td class="${c}">${esc(v)}</td></tr>`).join("");
+
+  const ls = [
+    ["標準稿的來源會偏向某個模型", "R0 標準稿由 Claude 起草，作者沒改到的地方就是 Claude 的讀法。R1 改由程式排版，筆記稿就是標準稿。"],
+    ["LLM 評審會蓋掉最重要的錯", "一般寫法的評審把相似字錯誤判對，正好漏掉 A7、B2 的傳遞鏈。全部改用機械判定。"],
+    ["小樣本只能篩選", "R0 上任何改動都讓錯字洗牌 ±2–3，結論要在事先登記的新資料上確認。"],
+    ["事先登記有用", "合成測驗與 R1 都在任何模型讀之前凍結題目與規則，才能排除看答案改規則。"],
+    ["正規化的錯會變成方法的錯", "LaTeX 符號被當成格式刪掉，一次讓投票改壞一整行，一次讓兩題正確答案被判錯。"],
+    ["天花板會讓實驗沒有意義", "R0 答案層 22/23 對 22/23、R1 96/96、舊研究線 29 題中 20 題已排第一。測驗要先讓 baseline 會錯。"],
+    ["格式差異不是讀法差異", "兩個模型用不同格式寫同一張圖時，逐字比對會把重複的節點名稱當成多讀的字。"]
+  ];
+  document.getElementById("ls").innerHTML = ls.map(([h, t]) =>
+    `<div class="lesson"><h3>${esc(h)}</h3><p>${esc(t)}</p></div>`).join("");
+}
+</script>
+</body>
+</html>

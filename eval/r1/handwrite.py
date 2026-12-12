@@ -1,6 +1,7 @@
 """Handwriting-like rendering: each character is a fresh blend of two handwriting fonts.
 
     C:/Users/user/anaconda3/envs/ragtraining/python.exe eval/r1/handwrite.py r1 [page ...]   # R1_p01..p24.jpg
+    C:/Users/user/anaconda3/envs/ragtraining/python.exe eval/r1/handwrite.py r2 [page ...]   # eval/r2/R2_p01..p24.jpg
 
 Per character: both fonts are rasterised, turned into signed distance fields, mixed with a
 random weight t (the "font blend") after aligning their strokes, then scaled,
@@ -29,6 +30,7 @@ GRID, INK = 55, (38, 72, 160)                       # R0: squared paper, blue ba
 SIZE, BODY = 84, 55          # character height in px: R0 headings ~70-85, body text ~1 grid cell
 TIP, STUB = 1.1, 1.5          # brush tip / crossing stub, in units of the local half stroke width
 REF = 84                     # size the stroke templates are traced at (x2)
+DOTS = False                 # R2 on (render_set): dots beside a stroke are kept; False keeps R1 bit for bit
 
 
 def thin(img: np.ndarray) -> np.ndarray:
@@ -145,9 +147,30 @@ def strokes(font, ch, box, size):
     for q in specks:
         for y, x in q:
             sk[y, x] = False
-    near = distance_transform_edt(~sk) if sk.any() else np.full(sk.shape, np.inf)
-    # a speck next to a stroke is a tapered tip the threshold cut off ("（"); alone it is a dot (：)
-    out = [np.array([q[len(q) // 2]], float) for q in specks if min(near[p] for p in q) > size * 0.2]
+    if DOTS:
+        # a cut-off tip continues the stroke it tapered from, straight off that stroke's END
+        # ("（"); any other speck is a dot of its own: 母's two dots beside the box, 灬 under 黑
+        ends = []
+        for p in paths:
+            for e, inner in ((p[0], p[min(4, len(p) - 1)]), (p[-1], p[max(-5, -len(p))])):
+                if len(nb[e]) == 1:
+                    v = np.subtract(e, inner)
+                    ends.append((np.array(e, float), v / max(np.hypot(*v), 1e-9)))
+
+        def cut_tip(q):
+            c = np.mean(q, axis=0)
+            for e, v in ends:
+                w = c - e
+                r = np.hypot(*w)
+                if r <= size * 0.2 and w @ v > 0.85 * r:          # within ~30 degrees of straight on
+                    return True
+            return False
+        out = [np.array(q if len(q) == 1 else q[::max(len(q) // 4, 1)] + q[-1:], float)
+               for q in specks if not cut_tip(q)]
+    else:
+        near = distance_transform_edt(~sk) if sk.any() else np.full(sk.shape, np.inf)
+        # a speck next to a stroke is a tapered tip the threshold cut off ("（"); alone it is a dot (：)
+        out = [np.array([q[len(q) // 2]], float) for q in specks if min(near[p] for p in q) > size * 0.2]
     dt = distance_transform_edt(inside)
 
     def tip(p):
@@ -155,8 +178,19 @@ def strokes(font, ch, box, size):
         # from; one reaching past that is a short stroke of its own (疒's dots, 學's crosses)
         j, e = (p[0], p[-1]) if len(nb[p[0]]) > 1 else (p[-1], p[0])
         return np.hypot(j[0] - e[0], j[1] - e[1]) <= TIP * dt[j]
-    paths = [p for p in paths if not (len(p) < spur and (len(nb[p[0]]) == 1) != (len(nb[p[-1]]) == 1)
-                                      and tip(p))]
+    twigs = [p for p in paths if len(p) < spur and (len(nb[p[0]]) == 1) != (len(nb[p[-1]]) == 1)]
+    if DOTS:
+        # a stroke crossing another one (艹's short downstrokes) leaves a twig on each side, in a
+        # straight line through the crossing: that pair is a stroke, a brush tip never has a twin
+        def ray(p):
+            j, e = (p[0], p[-1]) if len(nb[p[0]]) > 1 else (p[-1], p[0])
+            v = np.subtract(e, j)
+            return np.array(j, float), v / max(np.hypot(*v), 1e-9)
+        rays = [ray(p) for p in twigs]
+        crossing = {i for i, (j, v) in enumerate(rays) for k, (j2, v2) in enumerate(rays)
+                    if k != i and v @ v2 < -0.85 and np.hypot(*(j - j2)) <= L}
+        twigs = [p for i, p in enumerate(twigs) if i not in crossing]
+    paths = [p for p in paths if not (any(p is q for q in twigs) and tip(p))]
     # brush tips are gone; now join the pieces into whole strokes
     for a in merge(paths, nb, L, dt):
         out.append(chaikin_corners(rdp(a, size * 0.06), 3))
@@ -322,7 +356,7 @@ class Hand:
         self.fb2 = ImageFont.truetype(str(FONT_B), 2 * REF)
         self.slant = rng.uniform(-0.12, -0.04)      # one slant per page, like one writer
         self.pen = rng.uniform(1.6, 2.2)            # ballpoint radius in px (R0 strokes ~4 px)
-        self.cache = _TEMPLATES.setdefault(size, {})   # templates use no rng: safe to share
+        self.cache = _TEMPLATES.setdefault((size, DOTS), {})   # templates use no rng: safe to share
 
     def glyph(self, ch, t=None):
         """Alpha mask (0..1) of one freshly written character.
@@ -366,7 +400,7 @@ class Hand:
         ys = [self.stroke(a + k * np.column_stack([map_coordinates(f, a.T, order=1, mode="nearest")
                                                    for f in (uy, ux)])) for a in src]
         if self.key:              # R1 (no key) keeps its loose joints, bit for bit
-            att = _ATT.setdefault((n, ch, font_a), attachments(src, 0.04 * self.size))
+            att = _ATT.setdefault((n, ch, font_a, DOTS), attachments(src, 0.04 * self.size))
             ys = snap(ys, att)
         for yx in ys:
             y, x = (yx - n / 2).T
@@ -819,19 +853,19 @@ def render_r1(pages=None):
         print(out.name, "line step", step)
 
 
-def render_set(messy, size, pages=None, seed=SEED):
+def render_set(messy, size, pages=None, seed=SEED, src=HERE / "筆記稿.md", out=None, prefix="p"):
     """The note pages at one setting, into their own folder: JPGs, one PDF, and params.json."""
-    global MESSY
-    MESSY = messy
-    notes = parse_notes(HERE / "筆記稿.md")
-    out = HERE / f"_m{messy:g}_b{size}"
+    global MESSY, DOTS
+    MESSY, DOTS = messy, True
+    notes = parse_notes(src)
+    out = out or HERE / f"_m{messy:g}_b{size}"
     out.mkdir(exist_ok=True)
     imgs = []
     for n in pages or sorted(notes):
         img, step = render_page(n, *notes[n], seed=seed, size=size, streams=True)
-        img.save(out / f"p{n:02d}.jpg", quality=90)
+        img.save(out / f"{prefix}{n:02d}.jpg", quality=90)
         imgs.append(img)
-        print(out.name, f"p{n:02d}", "line step", step)
+        print(out.name, f"{prefix}{n:02d}", "line step", step)
     imgs[0].save(out / "notes.pdf", save_all=True, append_images=imgs[1:], resolution=250)
     (out / "params.json").write_text(json.dumps(
         {"messy": messy, "size": size, "seed": seed, "pages": pages or sorted(notes)}), encoding="utf-8")
@@ -878,6 +912,9 @@ if __name__ == "__main__":
         render_r1([int(a) for a in sys.argv[2:]])
     elif sys.argv[1:2] == ["render"]:      # render MESSY SIZE [page ...]
         render_set(float(sys.argv[2]), int(sys.argv[3]), [int(a) for a in sys.argv[4:]])
+    elif sys.argv[1:2] == ["r2"]:          # R2's pages (R2設計 §4): MESSY 1.5, size 42, seed 20261213 -> eval/r2/R2_pNN.jpg
+        render_set(1.5, 42, [int(a) for a in sys.argv[2:]], seed=20261213,
+                   src=HERE.parent / "r2" / "筆記稿.md", out=HERE.parent / "r2", prefix="R2_p")
     elif sys.argv[1:2] == ["check"]:
         check()
     else:
