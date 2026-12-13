@@ -1,9 +1,9 @@
 """R1 common-knowledge control (R1設計.md §6): the 96 frozen questions, no notes, gemini-3.1-flash-lite
 at temperature 0. A question judged 正確 by the R0 rules is one the notes were not needed for.
 
-    C:/Users/user/anaconda3/envs/ragtraining/python.exe eval/r1/run_closed_book.py
+    C:/Users/user/anaconda3/envs/ragtraining/python.exe eval/r1/run_closed_book.py [r2]
 
-Writes eval/r1/results/closed_book/answers.json and score.md (both gitignored). Resumes: questions
+With r2, R2's frozen questions (R2設計: flag, never replace). Writes eval/<run>/results/closed_book/answers.json and score.md (both gitignored). Resumes: questions
 already answered are not asked again.
 """
 import json
@@ -19,12 +19,14 @@ sys.path.insert(0, str(HERE.parent / "r0"))
 from score import parse_facts, score_answer  # noqa: E402  (R0's rules, unchanged)
 
 MODEL = "gemini-3.1-flash-lite"
-OUT = HERE / "results" / "closed_book"
+RUN = sys.argv[1] if len(sys.argv) > 1 else "r1"
+DATA = HERE.parent / RUN
+OUT = DATA / "results" / "closed_book"
 
 
 def questions() -> dict:
     rows = {}
-    for line in (HERE / "題組與標準答案.md").read_text(encoding="utf-8").splitlines():
+    for line in (DATA / "題組與標準答案.md").read_text(encoding="utf-8").splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if len(cells) in (3, 4) and re.fullmatch(r"[A-D]\d+", cells[0]):     # D rows have no page column
             rows[cells[0]] = cells[1]
@@ -50,7 +52,7 @@ def main():
     from google import genai
     load_dotenv(ROOT / ".env")
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY_PRIMARY"])
-    qs, keys = questions(), parse_facts(HERE / "關鍵事實.md")
+    qs, keys = questions(), parse_facts(DATA / "關鍵事實.md")
     assert len(qs) == 96 and set(qs) == set(keys), "question set and key facts disagree"
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / "answers.json"
@@ -61,7 +63,7 @@ def main():
             path.write_text(json.dumps(list(done.values()), ensure_ascii=False, indent=1), encoding="utf-8")
             print(qid, flush=True)
 
-    lines = [f"# R1 常識對照：{MODEL}，溫度 0，不附筆記", "",
+    lines = [f"# {RUN.upper()} 常識對照：{MODEL}，溫度 0，不附筆記", "",
              "| 題 | 判定 | 事實 | 不可出現 |", "|---|---|---|---|"]
     known = []
     for qid in qs:

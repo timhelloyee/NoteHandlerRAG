@@ -1,4 +1,4 @@
-"""R1 scoring (R1設計.md §6–8): R0's score.py rules, reading R1's files. Nothing here calls a model.
+"""R1/R2 scoring (R1設計.md §6–8, R2設計.md): R0's score.py rules. Nothing here calls a model. RUN=r2 scores eval/r2.
 
     C:/Users/user/anaconda3/envs/ragtraining/python.exe eval/r1/score_r1.py
 
@@ -12,11 +12,11 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-RES = HERE / "results"
+
 sys.path[:0] = [str(HERE), str(HERE.parent / "r0")]
 import score as S  # noqa: E402  (R0's rules, unchanged)
 from handwrite import parse_notes  # noqa: E402
-from run_r1 import SUBJECTS, questions  # noqa: E402
+from run_r1 import DATA, P, RES, RUN, SUBJECTS, questions  # noqa: E402  (RUN=r2: R2設計)
 
 TYPES = "ABCD"
 
@@ -56,29 +56,33 @@ def gold_text(n: int, notes: dict) -> str:
 
 
 def main():
-    keys = S.parse_facts(HERE / "關鍵事實.md")
+    keys = S.parse_facts(DATA / "關鍵事實.md")
     qs = questions()
     assert len(keys) == 96 and set(keys) == {q["id"] for q in qs}
     ids = [q["id"] for q in qs]
     refuse = keys["D1"]["facts"][0]
 
     closed = {r["id"]: r["answer"] for r in json.loads((RES / "closed_book" / "answers.json").read_text(encoding="utf-8"))}
-    known = {q for q in ids if q[0] != "D" and S.score_answer(closed[q], set(), keys[q], False)["verdict"] == "正確"}
+    cb = {q: S.score_answer(closed[q], set(), keys[q], False) for q in ids if q[0] != "D"}
+    # R2設計 變更紀錄 2026-12-13: a closed-book 「正確」 that also says a 不可出現 (real-world) term is not counted.
+    known = {q for q, r in cb.items() if r["verdict"] == "正確" and not (RUN == "r2" and r["flags"])}
+    assert RUN != "r2" or len(known) == 34, len(known)
 
     systems = []
-    lm = S.notebooklm_answers(HERE / "NotebookLM_提問單.md", "R1")
+    lm = S.notebooklm_answers(DATA / "NotebookLM_提問單.md", RUN.upper()) if (DATA / "NotebookLM_提問單.md").exists() else {}
     if sum(bool(a.strip()) for a, _ in lm.values()) == 96:
         systems.append(("系統 1 NotebookLM", lm, None))
     for k, name in (("sys2", "系統 2 NoteHandler"), ("sys3", "系統 3 ＋重讀投票")):
-        systems.append((name, S.notehandler_answers(RES / k, "R1"), RES / k / "transcripts"))
+        if (RES / k / "answers.json").exists():
+            systems.append((name, S.notehandler_answers(RES / k, RUN.upper()), RES / k / "transcripts"))
 
     res = {name: {q: S.score_answer(a[q][0], a[q][1], keys[q], q.startswith("D")) for q in ids}
            for name, a, _ in systems}
     ok = {name: {q for q in ids if correct(q, r[q])} for name, r in res.items()}
 
-    out = ["# R1 機械評分", "",
+    out = [f"# {RUN.upper()} 機械評分", "",
            f"系統：{'、'.join(n for n, *_ in systems)}。"
-           + ("" if len(systems) == 3 else "NotebookLM 還沒有回答，主要檢定（系統 3 對系統 1）待補。"), "",
+           + ("" if len(systems) == 3 else "有系統還沒有回答，相關比較待補。"), "",
            "判定照 R0 的 `score.py`：關鍵事實全部出現為正確，「部分」算錯；D 類要回答筆記沒有提到，而且不能引用任何頁。", "",
            "## 答對題數", "",
            "| 系統 | A | B | C | D | 合計 | 排除常識題 |", "|---|---|---|---|---|---|---|"]
@@ -101,13 +105,25 @@ def main():
     out += ["", "## 配對比較", "",
             "| 比較 | 題數 | 兩邊都對 | 只有前者對 | 只有後者對 | McNemar 精確 p（雙尾） |", "|---|---|---|---|---|---|"]
     rest = [q for q in ids if q not in known]
-    if len(names) == 3:
-        out.append(pair(names[2], names[0], ids, "**主要：系統 3 對系統 1**"))
-        out.append(pair(names[2], names[0], rest, "系統 3 對系統 1，排除常識題"))
-    out.append(pair(names[-2], names[-1], ids, "系統 2 對系統 3（只描述）"))
-    out.append(pair(names[-2], names[-1], rest, "系統 2 對系統 3，排除常識題（只描述）"))
-    s2, s3 = names[-2], names[-1]
-    out += ["", f"投票後由對變錯：{'、'.join(q for q in ids if q in ok[s2] and q not in ok[s3]) or '無'}；"
+    s1, s2, s3 = (next((n for n in names if n.startswith(f"系統 {i}")), None) for i in (1, 2, 3))
+    if RUN == "r1" and s1 and s3:
+        out.append(pair(s3, s1, ids, "**主要：系統 3 對系統 1**"))
+        out.append(pair(s3, s1, rest, "系統 3 對系統 1，排除常識題"))
+    if RUN == "r1" and s2 and s3:
+        out.append(pair(s2, s3, ids, "系統 2 對系統 3（只描述）"))
+        out.append(pair(s2, s3, rest, "系統 2 對系統 3，排除常識題（只描述）"))
+    if RUN == "r2" and s2 and s3:  # R2設計: primary = 系統 3 對系統 2, all 96 and the subset
+        out.append(pair(s3, s2, ids, "**主要：系統 3 對系統 2**"))
+        out.append(pair(s3, s2, rest, "**主要：系統 3 對系統 2，排除常識題**"))
+    if RUN == "r2" and s1 and s3:
+        out.append(pair(s3, s1, ids, "系統 3 對系統 1（次要）"))
+        out.append(pair(s3, s1, rest, "系統 3 對系統 1，排除常識題（次要）"))
+    if RUN == "r2":
+        cf = re.findall(r"[A-D]\d+", (DATA / "題組與標準答案.md").read_text(encoding="utf-8").split("## 與現實不符的題目")[1].split("\n## ")[0])
+        assert len(cf) == 20, cf
+        out += ["", "## 與現實不符的 20 題", "", "| 系統 | 答對 | 有「不可出現」字（待盲評） |", "|---|---|---|"]
+        out += [f"| {n} | {sum(q in ok[n] for q in cf)}/20 | {'、'.join(q for q in cf if res[n][q]['flags']) or '—'} |" for n in names]
+    out += [] if not (s2 and s3) else ["", f"投票後由對變錯：{'、'.join(q for q in ids if q in ok[s2] and q not in ok[s3]) or '無'}；"
             f"由錯變對：{'、'.join(q for q in ids if q in ok[s3] and q not in ok[s2]) or '無'}。"]
 
     # Citations, abstention, flags.
@@ -124,7 +140,7 @@ def main():
     out += ["", "「不可出現」的字可能出現在否定句裡，照 §6 由作者在看不到系統名稱、題目順序打亂的情況下判定。"]
 
     # Recognition layer and H3 (systems 2, 3).
-    notes = parse_notes(HERE / "筆記稿.md")
+    notes = parse_notes(DATA / "筆記稿.md")
     out += ["", "## 辨識層（系統 2、3，對照筆記稿的文字，不含圖）", "",
             "| 系統 | 標準字數 | 錯字 S | 漏字 D | 多字 I | 漏/錯字率 |", "|---|---|---|---|---|---|"]
     per_page = []
@@ -134,7 +150,7 @@ def main():
         tot = [0, 0, 0, 0]
         for n in sorted(notes):
             ref = S.text_only(gold_text(n, notes))
-            hyp = S.text_only(S.model_body((tdir / f"R1_p{n:02d}.md").read_text(encoding="utf-8")))
+            hyp = S.text_only(S.model_body((tdir / f"{P}{n:02d}.md").read_text(encoding="utf-8")))
             s, d, i = S.edit_counts(ref, hyp)
             tot = [tot[0] + len(ref), tot[1] + s, tot[2] + d, tot[3] + i]
             per_page.append((name, n, len(ref), s, d))
@@ -158,7 +174,7 @@ def main():
             if q in ok[name] or q[0] == "D":
                 continue
             t = S.norm(a[q][0])
-            seen = S.norm("".join((tdir / f"R1_p{p:02d}.md").read_text(encoding="utf-8") for p in sorted(keys[q]["pages"])))
+            seen = S.norm("".join((tdir / f"{P}{p:02d}.md").read_text(encoding="utf-8") for p in sorted(keys[q]["pages"])))
             missing = [f for f in keys[q]["facts"] if S.first_hit(t, f) < 0]
             lost = [f[0] for f in missing if S.first_hit(seen, f) < 0]
             cause[q] = "讀錯" if lost else "回答"
@@ -171,12 +187,12 @@ def main():
     # Grounding: R0's rules on R1's note draft.
     S.SUBJECT_PAGES = {s: list(r) for s, r in SUBJECTS.items()}
     S.gold_pages = gold_pages
-    g = S.Grounding(HERE / "筆記稿.md", qs, extra_glue=S.prompt_texts())
-    val = S.validate(g, S.standard_answers(HERE / "題組與標準答案.md", qs))
+    g = S.Grounding(DATA / "筆記稿.md", qs, extra_glue=S.prompt_texts())
+    val = S.validate(g, S.standard_answers(DATA / "題組與標準答案.md", qs))
     val = [val[0], (val[2][0], "—", val[2][2], "好句：題組標準答案。R0 的壞句（筆記外的事實）有些就在 R1 筆記裡，不適用")]
     sec = S.grounding_section([(n, a) for n, a, _ in systems], g, qs, val)
     out += [l.replace("**手打的標準稿**", "**筆記稿**") for l in sec]
-    out += ["", "規則 3（屬性矛盾）在 R1 恆為 0：R1 的圖沒有顏色或血液種類這類屬性。"]
+    out += ["", "規則 3（屬性矛盾）：圖沒有顏色或血液種類這類屬性時恆為 0。"]
 
     # Per-question detail.
     out += ["", "## 逐題", "", "| 題 | " + " | ".join(res) + " | 常識 |", "|---|" + "---|" * (len(res) + 1)]

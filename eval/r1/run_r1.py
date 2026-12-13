@@ -8,6 +8,8 @@ System 2 is the app as a user runs it: one category per subject, each page uploa
 subject (add_image_note), nothing corrected, each question asked in its subject (rag_answer).
 Like run_baseline.py it clears HF_TOKEN and uses a scratch store before importing the app.
 Outputs go to eval/r1/results/ (gitignored). Every step resumes where it stopped.
+RUN=r2 in the environment runs the same steps on eval/r2 (R2_pNN.jpg, eval/r2/results/), with
+diagram lines left out of the vote (R2設計 §11).
 """
 import json
 import os
@@ -18,7 +20,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-RES = HERE / "results"
+RUN = os.environ.get("RUN", "r1")                         # RUN=r2: the same steps on eval/r2 (R2設計)
+DATA = HERE.parent / RUN
+RES = DATA / "results"
+P = RUN.upper() + "_p"                                    # page files R1_p01.jpg / R2_p01.jpg
+SKIP_FIG = RUN != "r1"                                    # R2設計 §11; R1 stays as it was run
 QWEN = "Qwen/Qwen3-VL-8B-Instruct"
 MODEL = "gemini-3.1-flash-lite"
 SUBJECTS = {"地科": range(1, 7), "生物": range(7, 13), "歷史": range(13, 19), "地理": range(19, 25)}
@@ -26,12 +32,12 @@ sys.path.insert(0, str(ROOT / "eval" / "r0"))           # R0's score / run_rerea
 
 
 def page_path(n: int) -> Path:
-    return HERE / f"R1_p{n:02d}.jpg"
+    return DATA / f"{P}{n:02d}.jpg"
 
 
 def questions() -> list:
     """[{id, subject, question}] in file order; the subject from the table that maps question ids to subjects."""
-    text = (HERE / "題組與標準答案.md").read_text(encoding="utf-8")
+    text = (DATA / "題組與標準答案.md").read_text(encoding="utf-8")
     subject = {}
     for name, spans in re.findall(r"^\| (地科|生物|歷史|地理) \| [^|]+ \| ([^|]+) \|", text, re.M):
         for c, a, b in re.findall(r"([A-D])(\d+)–[A-D](\d+)", spans):
@@ -77,7 +83,7 @@ def ingest_and_answer(out: Path, user: str, add_page):
         if subject not in cats:
             cats[subject] = rag_core.create_category(user, subject)["id"]
         for n in pages:
-            f = out / "transcripts" / f"R1_p{n:02d}.md"
+            f = out / "transcripts" / f"{P}{n:02d}.md"
             if not f.is_file():
                 retry(lambda: add_page(rag_core, n, cats[subject]), f.name)
                 f.write_text(rag_core.get_note_text(user, page_path(n).name) or "", encoding="utf-8")
@@ -101,8 +107,8 @@ def ingest_and_answer(out: Path, user: str, add_page):
 def sys2():
     def add(rag_core, n, cat):
         p = page_path(n)
-        rag_core.add_image_note("r1", p.name, str(p), source=f"r1/{p.name}", model=MODEL, category=cat)
-    ingest_and_answer(RES / "sys2", "r1", add)
+        rag_core.add_image_note(RUN, p.name, str(p), source=f"{RUN}/{p.name}", model=MODEL, category=cat)
+    ingest_and_answer(RES / "sys2", RUN, add)
 
 
 def pilot():
@@ -179,8 +185,8 @@ def qwen():
 def readings(n: int) -> tuple:
     """(Gemini raw, Gemini text_only, Qwen text_only) of page n. Gemini's is system 2's stored note."""
     from score import model_body, text_only
-    raw = (RES / "sys2" / "transcripts" / f"R1_p{n:02d}.md").read_text(encoding="utf-8")
-    q = (RES / "qwen" / f"R1_p{n:02d}.md").read_text(encoding="utf-8")
+    raw = (RES / "sys2" / "transcripts" / f"{P}{n:02d}.md").read_text(encoding="utf-8")
+    q = (RES / "qwen" / f"{P}{n:02d}.md").read_text(encoding="utf-8")
     return raw, text_only(model_body(raw)), text_only(model_body(q))
 
 
@@ -205,11 +211,12 @@ def reread():
     calls_f = out / "calls.json"
     calls = json.loads(calls_f.read_text(encoding="utf-8")) if calls_f.is_file() else {}
     for n in range(1, 25):
-        _, g, q = readings(n)
+        raw, g, q = readings(n)
+        mask = fig_mask(raw) if SKIP_FIG else set()
         page = Image.open(page_path(n))
         for i, (i1, i2, gs, qs) in enumerate(suspects(g, q)):
             k = f"p{n:02d}_{i}"
-            if k in calls:
+            if k in calls or in_fig(i1, i2, mask):
                 continue
             left, right = g[max(0, i1 - CTX):i1], g[i2:i2 + CTX]
             box_text = ask(page, LOCATE.format(text=left + gs + right))
@@ -228,7 +235,32 @@ def reread():
             print(k, gs, qs, flush=True)
 
 
-def vote_fixes(n: int, calls: dict) -> list:
+# R2設計 §11: a diagram line (an arrow between two nodes) takes no part in the vote. Two readers
+# write the same diagram in different shapes (edge list, chain, node list), and the comparison
+# cannot tell "read one more word" from "wrote it another way" (R1: 4 of 4 changes were that).
+FIG = re.compile(r"→|←|->|⟶|⇒|\\[a-zA-Z]*(?:right|left)arrow|\\to(?![a-z])|從「[^」]+」到「")
+
+
+def fig_mask(raw: str) -> set:
+    """Positions in text_only(model_body(raw)) that come from a diagram line of this reading."""
+    from score import model_body, text_only
+    body = model_body(raw)
+    parts = [(text_only(line), bool(FIG.search(line))) for line in body.split("\n")]
+    assert "".join(p for p, _ in parts) == text_only(body), "text_only is not line by line"
+    mask, k = set(), 0
+    for p, fig in parts:
+        if fig:
+            mask.update(range(k, k + len(p)))
+        k += len(p)
+    return mask
+
+
+def in_fig(i1: int, i2: int, mask: set) -> bool:
+    """A difference touching a diagram line; an insertion (i1 == i2) by the characters around it."""
+    return any(t in mask for t in range(max(0, i1 - 1), max(i2, i1 + 1)))
+
+
+def vote_fixes(n: int, calls: dict, skip_fig: bool = SKIP_FIG) -> list:
     """[(g_start, g_end, winner, votes)] for page n: Gemini, Qwen and the crop re-read, two of three
     win, else Gemini's stays (synth voted(), rule 'r0', base gemini). Readings are compared in
     simplified form (OpenCC) so a crop read in simplified characters does not abstain."""
@@ -236,9 +268,12 @@ def vote_fixes(n: int, calls: dict) -> list:
     from run_reread import CTX, crop_vote, suspects
     from score import text_only
     s = OpenCC("t2s").convert
-    _, g, q = readings(n)
+    raw, g, q = readings(n)
+    mask = fig_mask(raw) if skip_fig else set()
     out = []
-    for i, (i1, i2, gs, qs) in enumerate(suspects(g, q)):
+    for i, (i1, i2, gs, qs) in enumerate(suspects(g, q)):        # i stays the index of calls.json
+        if in_fig(i1, i2, mask):
+            continue
         L, R = g[max(0, i1 - CTX):i1], g[i2:i2 + CTX]
         v = crop_vote(s(text_only(calls.get(f"p{n:02d}_{i}", {}).get("crop", ""))), s(L), s(R), [s(gs), s(qs)])
         cv = None if v is None else gs if v == s(gs) else qs
@@ -293,7 +328,7 @@ def sys3():
         new, done, skipped = apply_to_raw(raw, fixes)
         tot[0] += done
         tot[1] += skipped
-        (out / "voted" / f"R1_p{n:02d}.md").write_text(new, encoding="utf-8")
+        (out / "voted" / f"{P}{n:02d}.md").write_text(new, encoding="utf-8")
         for i1, i2, win, (gs, qs, cv) in fixes:
             log.append(f"| p{n} | {g[max(0, i1 - 6):i1]}【{gs}】{g[i2:i2 + 6]} | {gs or '∅'} | {qs or '∅'} | "
                        f"{'棄權' if cv is None else cv or '∅'} | {win or '∅'} |")
@@ -303,10 +338,41 @@ def sys3():
 
     def add(rag_core, n, cat):
         p = page_path(n)
-        text = (out / "voted" / f"R1_p{n:02d}.md").read_text(encoding="utf-8")
+        text = (out / "voted" / f"{P}{n:02d}.md").read_text(encoding="utf-8")
         # the app's own store path for a described image, with the voted text as the description
-        rag_core._add_described_note("r1", p.name, str(p), text, "image", f"r1/{p.name}", category=cat)
-    ingest_and_answer(out, "r1", add)
+        rag_core._add_described_note(RUN, p.name, str(p), text, "image", f"{RUN}/{p.name}", category=cat)
+    ingest_and_answer(out, RUN, add)
+
+
+def figtest():
+    """R2設計 §11 backtest on R1: the frozen re-reads voted again with diagram lines left out. Passes
+    if no page gains a recognition error over R1's own vote. No model is called."""
+    import score as S
+    from handwrite import parse_notes
+    from score_r1 import gold_text
+    notes = parse_notes(HERE / "筆記稿.md")
+    calls = json.loads((RES / "reread" / "calls.json").read_text(encoding="utf-8"))
+    rows, worse, tot = [], [], [0, 0, 0, 0, 0]
+    for n in sorted(notes):
+        ref = S.text_only(gold_text(n, notes))
+        err = lambda txt: sum(S.edit_counts(ref, S.text_only(S.model_body(txt)))[:2])
+        raw = readings(n)[0]
+        old = (RES / "sys3" / "voted" / f"R1_p{n:02d}.md").read_text(encoding="utf-8")
+        new, done, _ = apply_to_raw(raw, vote_fixes(n, calls, skip_fig=True))
+        e = (err(raw), err(old), err(new))
+        k = (len(vote_fixes(n, calls)), len(vote_fixes(n, calls, skip_fig=True)))
+        tot = [a + b for a, b in zip(tot, e + k)]
+        if e[2] > e[1]:
+            worse.append(f"p{n}")
+        if e[1] != e[2] or k[0] != k[1] or e[0] != e[2]:
+            rows.append(f"| p{n} | {e[0]} | {e[1]} | {e[2]} | {k[0]} | {k[1]} | {done} |")
+    rep = ["# 圖不參與投票：R1 回測（R2設計 §11）", "",
+           f"{'通過' if not worse else '不通過：' + '、'.join(worse) + ' 比原本的投票多錯'}。"
+           f"漏/錯字：系統 2 {tot[0]}，R1 投票 {tot[1]}，圖不參與 {tot[2]}；投票的可疑處 {tot[3]} → {tot[4]}。", "",
+           "只列有差別的頁。", "", "| 頁 | 系統 2 錯＋漏 | R1 投票 | 圖不參與 | 可疑處（R1） | 可疑處（新） | 新的改動 |",
+           "|---|---|---|---|---|---|---|"] + rows
+    (RES / "figtest.md").write_text("\n".join(rep) + "\n", encoding="utf-8")
+    print("\n".join(rep))
 
 
 def selftest():
@@ -373,4 +439,4 @@ def sheet():
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     {"sys2": sys2, "bundle": bundle, "qwen": qwen, "reread": reread, "sys3": sys3,
-     "selftest": selftest, "sheet": sheet, "pilot": pilot}[sys.argv[1]]()
+     "selftest": selftest, "sheet": sheet, "pilot": pilot, "figtest": figtest}[sys.argv[1]]()
